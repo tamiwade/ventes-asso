@@ -1,6 +1,6 @@
 /* Service worker : fonctionnement hors ligne.
    Pensez à changer CACHE à chaque mise à jour pour forcer le rafraîchissement. */
-const CACHE = 'ventes-asso-v2.1.0';
+const CACHE = 'ventes-asso-v2.2.0';
 const ASSETS = [
   './',
   './index.html',

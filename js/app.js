@@ -6,7 +6,7 @@
 'use strict';
 
 const STORE_KEY = 'ventes-asso:v2';
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 
 const CURRENCIES = {
   EUR: { label: 'Euro (€)', dec: 2 },
@@ -19,16 +19,15 @@ const CURRENCIES = {
 };
 
 const DEFAULT_CATEGORIES = ['Vêtements', 'Chaussures', 'Sacs & accessoires', 'Maison & déco', 'Enfants & jouets', 'Livres & multimédia', 'Divers'];
-// Emplacements de couleur choisis pour rappeler les marques (Vinted ≈ turquoise, Leboncoin ≈ orange)
 const DEFAULT_PLATFORMS = [['Vinted', 2], ['Leboncoin', 1], ['Autre', 6]];
 const MAX_SLOTS = 8;
 
 const STATUS = {
-  listed: { label: 'En vente', short: 'En vente' },
+  listed: { label: 'En cours', short: 'En cours' },
   sold: { label: 'Vendu', short: 'Vendu' },
   withdrawn: { label: 'Retiré de la vente', short: 'Retiré' },
 };
-const FILTERS = [['listed', 'En vente'], ['sold', 'Vendus'], ['withdrawn', 'Retirés']];
+const FILTERS = [['listed', 'En cours'], ['sold', 'Vendus'], ['withdrawn', 'Retirés']];
 
 /* ---------- Icônes ---------- */
 const ICON = {
@@ -97,14 +96,25 @@ function normalize(data) {
   });
 }
 
-/* Conversion des anciennes données : statuts simplifiés et rattachement explicite aux sessions */
 function migrate(st) {
+  const legacyFeesBySession = new Map();
   for (const it of st.items) {
     if (it.status === 'shipped' || it.status === 'paid') it.status = 'sold';
     if (it.sessionId === undefined) {
       const d = it.status === 'sold' ? it.soldAt : it.listedAt;
       const s = d && st.sessions.find(x => d >= x.start && d <= (x.end || x.start));
       it.sessionId = s ? s.id : null;
+    }
+    if (Number(it.fees) > 0 && it.sessionId) {
+      legacyFeesBySession.set(it.sessionId, (legacyFeesBySession.get(it.sessionId) || 0) + (Number(it.fees) || 0));
+    }
+  }
+  for (const s of st.sessions) {
+    if (s.sessionFee === undefined) {
+      s.sessionFee = round(legacyFeesBySession.get(s.id) || 0);
+    }
+    if (s.sessionFeeLabel === undefined) {
+      s.sessionFeeLabel = 'Frais de session';
     }
   }
   return st;
@@ -138,13 +148,14 @@ function freeSlot(kind) {
 }
 
 const isSold = it => it.status === 'sold';
-const itemNet = it => round((Number(it.salePrice) || 0) - (Number(it.fees) || 0));
+const effectivePrice = it => Number(isSold(it) ? (it.salePrice !== '' && it.salePrice != null ? it.salePrice : it.listPrice) : it.listPrice) || 0;
+const sessionFeeAmount = s => round(Number(s?.sessionFee) || 0);
+const sessionFeeLabel = s => (s?.sessionFeeLabel || '').trim() || 'Frais de session';
 
 function itemsInSession(s) { return state.items.filter(it => it.sessionId === s.id && isSold(it)); }
 function listedInSession(s) { return state.items.filter(it => it.sessionId === s.id && it.status === 'listed'); }
 function sessionName(id) { const s = getSession(id); return s ? s.name : 'Aucune session'; }
 
-/* Session proposée par défaut pour un nouvel article */
 function defaultSessionId() {
   if (ui.session !== 'all' && ui.session !== 'none' && getSession(ui.session)) return ui.session;
   const cur = sessionsForDate(todayISO())[0];
@@ -152,7 +163,6 @@ function defaultSessionId() {
   return sortedSessions()[0]?.id || null;
 }
 
-/* Articles sans session dont la date (vente, ou mise en ligne s'ils sont encore en vente) tombe dans la période */
 function orphansInPeriod(start, end) {
   return state.items.filter(i => {
     if (i.sessionId && getSession(i.sessionId)) return false;
@@ -166,21 +176,24 @@ function sessionSelect(name, selected) {
     <option value="" ${!selected ? 'selected' : ''}>Aucune session</option></select>`;
 }
 
-function summarize(items) {
-  let gross = 0, fees = 0;
-  for (const it of items) { gross += Number(it.salePrice) || 0; fees += Number(it.fees) || 0; }
-  gross = round(gross); fees = round(fees);
+function summarize(items, sessionFees = 0) {
+  let gross = 0;
+  for (const it of items) gross += effectivePrice(it);
+  gross = round(gross);
+  const fees = round(Number(sessionFees) || 0);
   return { gross, fees, net: round(gross - fees), count: items.length };
 }
 
 function sessionStats(s) {
   const items = itemsInSession(s);
-  const sum = summarize(items);
+  const fees = sessionFeeAmount(s);
+  const sum = summarize(items, fees);
   const pct = Number(s.percent) || 0;
   const baseAmount = s.base === 'net' ? sum.net : sum.gross;
   const asso = round(baseAmount * pct / 100);
   return Object.assign(sum, {
     items, pct, base: s.base === 'net' ? 'net' : 'gross', baseAmount, asso,
+    feeLabel: sessionFeeLabel(s),
     rest: round(sum.net - asso), listedCount: s.id ? listedInSession(s).length : 0,
   });
 }
@@ -252,12 +265,6 @@ function fmtRange(start, end) {
   return `${fmtDate(start)} → ${fmtDate(end)}`;
 }
 function daysBetween(a, b) { return Math.round((parseISO(b) - parseISO(a)) / 86400000); }
-function ago(iso) {
-  const d = daysBetween(iso, todayISO());
-  if (d <= 0) return "aujourd'hui";
-  if (d === 1) return 'hier';
-  return `il y a ${d} j`;
-}
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -269,11 +276,11 @@ function parseNum(v) {
 }
 const numInput = n => (n === '' || n == null) ? '' : String(n).replace('.', ',');
 function slug(s) {
-  return String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'session';
+  return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'session';
 }
 
 /* =========================================================
-   Routage (ancres simples : #sessions, #session-<id>, #stats, #reglages)
+   Routage
    ========================================================= */
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
@@ -303,15 +310,15 @@ function render() {
 }
 
 /* =========================================================
-   Vue : articles (stock et suivi)
+   Vue : articles
    ========================================================= */
 function viewItems() {
   if (ui.session !== 'all' && ui.session !== 'none' && !getSession(ui.session)) ui.session = 'all';
   const scope = scopedItems();
   const listed = scope.filter(i => i.status === 'listed');
   const sold = scope.filter(isSold);
-  const stockValue = listed.reduce((a, i) => a + (Number(i.listPrice) || 0), 0);
-  const soldValue = sold.reduce((a, i) => a + (Number(i.salePrice) || 0), 0);
+  const stockValue = listed.reduce((a, i) => a + effectivePrice(i), 0);
+  const soldValue = sold.reduce((a, i) => a + effectivePrice(i), 0);
   const sel = getSession(ui.session);
   let third;
   if (sel) {
@@ -357,7 +364,7 @@ function viewItems() {
     <section class="hero" aria-label="Synthèse">
       <div class="hero-grid">
         <button class="hero-cell" data-action="filter" data-val="listed">
-          <span class="label">En vente</span><span class="v">${num(listed.length)}</span><span class="label">${money(stockValue)}</span>
+          <span class="label">En cours</span><span class="v">${num(listed.length)}</span><span class="label">${money(stockValue)}</span>
         </button>
         <button class="hero-cell" data-action="filter" data-val="sold">
           <span class="label">Vendus</span><span class="v">${num(sold.length)}</span><span class="label">${money(soldValue)}</span>
@@ -368,10 +375,10 @@ function viewItems() {
 
     <div class="chips" role="tablist">
       ${FILTERS.map(([k, l]) => {
-        const n = countBy(k);
-        if (k === 'withdrawn' && !n && ui.filter !== k) return '';
-        return `<button role="tab" aria-selected="${ui.filter === k}" data-action="filter" data-val="${k}">${l}<span class="count">${n}</span></button>`;
-      }).join('')}
+    const n = countBy(k);
+    if (k === 'withdrawn' && !n && ui.filter !== k) return '';
+    return `<button role="tab" aria-selected="${ui.filter === k}" data-action="filter" data-val="${k}">${l}<span class="count">${n}</span></button>`;
+  }).join('')}
     </div>
     <label class="search">${ICON.search}<input id="search" type="search" placeholder="Rechercher un article" value="${esc(ui.search)}" autocomplete="off"></label>`;
 
@@ -380,10 +387,9 @@ function viewItems() {
 }
 
 function itemListHtml() {
-  let html = '';
   const q = ui.search.trim().toLowerCase();
   let list = scopedItems().filter(i => i.status === ui.filter);
-  if (q) list = list.filter(i => (i.title + ' ' + (i.details || '') + ' ' + nameOf('category', i.categoryId) + ' ' + nameOf('platform', i.platformId)).toLowerCase().includes(q));
+  if (q) list = list.filter(i => (i.title + ' ' + (i.details || '') + ' ' + (i.notes || '') + ' ' + nameOf('category', i.categoryId) + ' ' + nameOf('platform', i.platformId)).toLowerCase().includes(q));
   const sorters = {
     listed: (a, b) => (b.listedAt || '').localeCompare(a.listedAt || '') || b.createdAt - a.createdAt,
     sold: (a, b) => (b.soldAt || '').localeCompare(a.soldAt || '') || b.createdAt - a.createdAt,
@@ -393,15 +399,14 @@ function itemListHtml() {
 
   if (!list.length) {
     const msg = q ? 'Aucun article ne correspond à la recherche.' : {
-      listed: 'Aucun article en vente' + (ui.session !== 'all' ? ' dans cette sélection' : '') + '. Ajoutez vos annonces avec le bouton +.',
+      listed: 'Aucun article en cours' + (ui.session !== 'all' ? ' dans cette sélection' : '') + '. Ajoutez vos annonces avec le bouton +.',
       sold: 'Aucune vente' + (ui.session !== 'all' ? ' dans cette sélection' : '') + ' pour l\'instant.',
       withdrawn: 'Aucun article retiré.',
     }[ui.filter];
     return `<p class="hint center" style="margin-top:28px">${msg}</p>`;
   }
 
-  html += '<div class="list">' + list.map(it => itemRow(it)).join('') + '</div>';
-  return html;
+  return '<div class="list">' + list.map(it => itemRow(it)).join('') + '</div>';
 }
 
 function itemRow(it, hideSession = false) {
@@ -410,15 +415,15 @@ function itemRow(it, hideSession = false) {
   let sub = '', right = '', quick = '';
   if (it.status === 'listed') {
     const d = it.listedAt ? daysBetween(it.listedAt, todayISO()) : 0;
-    sub = `${pf}<span>${d <= 0 ? "en ligne aujourd'hui" : `en ligne depuis ${d} j`}${sess}</span>`;
-    right = money(it.listPrice);
+    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${it.listedAt ? (d <= 0 ? " · aujourd'hui" : ` · ${d} j`) : ''}${sess}</span>`;
+    right = money(effectivePrice(it));
     quick = `<button class="quick-act" data-action="sell" data-id="${it.id}">Vendu</button>`;
   } else if (it.status === 'sold') {
-    sub = `${pf}<span>Vendu le ${esc(fmtShort(it.soldAt))}${sess}</span>`;
-    right = money(it.salePrice) + (it.fees ? `<small class="fee">net ${money(itemNet(it))}</small>` : '');
+    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${it.soldAt ? ` · ${esc(fmtShort(it.soldAt))}` : ''}${sess}</span>`;
+    right = money(effectivePrice(it));
   } else {
     sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
-    right = `<span class="muted">${money(it.listPrice)}</span>`;
+    right = `<span class="muted">${money(effectivePrice(it))}</span>`;
   }
   return `<div class="row item-row">
     <button class="item-main" data-action="open-item" data-id="${it.id}">
@@ -454,7 +459,7 @@ function viewSessions() {
       <div class="empty">
         <div class="ill">${ICON.calendar}</div>
         <h3>Aucune session</h3>
-        <p>Une session regroupe toutes les ventes conclues entre deux dates, pour calculer la part de l'association et éditer le bilan.</p>
+        <p>Une session regroupe les ventes d'une période, applique les frais communs éventuels et calcule la part de l'association.</p>
         <button class="btn primary" data-action="new-session">${ICON.plus} Nouvelle session</button>
       </div>`;
   }
@@ -485,7 +490,7 @@ function viewSessions() {
         </div>
         ${catBar(st.items)}
         <div class="bottom">
-          <div class="meta">${plural(st.count, 'vente')} · <b>${money(st.asso)}</b> pour l'asso (${pctFmt(st.pct)}${st.base === 'net' ? ' du net' : ''})</div>
+          <div class="meta">${plural(st.count, 'vente')}${st.fees ? ` · frais ${money(st.fees)}` : ''} · <b>${money(st.asso)}</b> pour l'asso (${pctFmt(st.pct)}${st.base === 'net' ? ' du net' : ''})</div>
           <div style="display:flex;gap:6px">${statusBadge}${payBadge}</div>
         </div>
       </a>`;
@@ -498,15 +503,16 @@ function groupBy(items, kind, metric = 'amount') {
   for (const it of items) {
     const raw = kind === 'platform' ? it.platformId : it.categoryId;
     const key = getEntity(kind, raw) ? raw : null;
+    const price = effectivePrice(it);
     const e = map.get(key) || { amount: 0, count: 0, net: 0 };
-    e.amount += Number(it.salePrice) || 0; e.net += itemNet(it); e.count += 1;
+    e.amount += price; e.net += price; e.count += 1;
     map.set(key, e);
   }
   return [...map.entries()].sort((a, b) => b[1][metric] - a[1][metric]);
 }
 
 function catBar(items) {
-  const total = items.reduce((a, i) => a + (Number(i.salePrice) || 0), 0);
+  const total = items.reduce((a, i) => a + effectivePrice(i), 0);
   if (!total) return '';
   return `<div class="catbar" aria-hidden="true">${groupBy(items, 'category').map(([id, e]) =>
     `<span style="width:${(e.amount / total * 100).toFixed(2)}%;background:${colorOf('category', id)}"></span>`).join('')}</div>`;
@@ -548,13 +554,13 @@ function viewSession(id) {
 
     <section class="card summary">
       <div class="main">
-        <div class="l">Pour l'association · ${pctFmt(st.pct)} ${st.base === 'net' ? 'du net après frais' : 'du prix de vente'}</div>
+        <div class="l">Pour l'association · ${pctFmt(st.pct)} ${st.base === 'net' ? 'du net après frais' : 'des ventes'}</div>
         <div class="v accent-text">${money(st.asso)}</div>
         <div class="m">${plural(st.count, 'article vendu', 'articles vendus')}</div>
       </div>
       <div class="grid three">
         <div><div class="l">Ventes</div><div class="v">${money(st.gross)}</div></div>
-        <div><div class="l">Frais</div><div class="v">${st.fees ? '−' + money(st.fees) : money(0)}</div></div>
+        <div><div class="l">${esc(st.feeLabel)}</div><div class="v">${st.fees ? '−' + money(st.fees) : money(0)}</div></div>
         <div><div class="l">Net</div><div class="v">${money(st.net)}</div></div>
       </div>
       <div class="paid-row">
@@ -581,11 +587,11 @@ function viewSession(id) {
   }
 
   const list = [...st.items].sort((a, b) => (b.soldAt || '').localeCompare(a.soldAt || '') || b.createdAt - a.createdAt);
-  html += `<div class="section-title"><span>Ventes (${list.length})</span></div>`;
+  html += `<div class="section-title"><span>Vendus (${list.length})</span></div>`;
   if (!list.length) {
     html += `<div class="card empty" style="padding:28px 20px">
       <div class="ill">${ICON.tag}</div><h3>Aucune vente dans cette session</h3>
-      <p>${st.listedCount ? `${plural(st.listedCount, 'article')} en vente dans cette session : marquez-les « Vendu » pour qu'ils soient comptés.` : 'Ajoutez des articles à cette session, puis marquez-les « Vendu » : ils seront comptés ici.'}</p>
+      <p>${st.listedCount ? `${plural(st.listedCount, 'article')} en cours dans cette session : marquez-les « Vendu » pour qu'ils soient comptés.` : 'Ajoutez des articles à cette session avec le statut « Vendu » ou « En cours ».'}</p>
       <button class="btn primary" data-action="session-add-item" data-id="${id}">${ICON.plus} Ajouter un article</button></div>`;
   } else {
     html += '<div class="list">' + list.map(it => `
@@ -593,15 +599,16 @@ function viewSession(id) {
         <span class="dot" style="background:${colorOf('category', it.categoryId)}"></span>
         <span class="grow">
           <div class="t">${esc(it.title)}</div>
-          <div class="s"><span class="pf" style="--pf:${colorOf('platform', it.platformId)}">${esc(nameOf('platform', it.platformId))}</span><span>Vendu le ${esc(fmtShort(it.soldAt))}</span></div>
+          <div class="s"><span class="pf" style="--pf:${colorOf('platform', it.platformId)}">${esc(nameOf('platform', it.platformId))}</span><span>${esc(nameOf('category', it.categoryId))}${it.soldAt ? ' · ' + esc(fmtShort(it.soldAt)) : ''}</span></div>
         </span>
-        <span class="r">${money(it.salePrice)}${it.fees ? `<small class="fee">−${money(it.fees)}</small>` : ''}</span>
+        <span class="r">${money(effectivePrice(it))}</span>
       </button>`).join('') + '</div>';
   }
-  const stock = listedInSession(s).sort((a, b) => (b.listedAt || '').localeCompare(a.listedAt || ''));
+
+  const stock = listedInSession(s).sort((a, b) => (b.listedAt || '').localeCompare(a.listedAt || '') || b.createdAt - a.createdAt);
   if (stock.length) {
-    html += `<div class="section-title"><span>Encore en vente (${stock.length})</span></div>
-      <p class="hint">Pas encore comptés : ils le seront dès qu'ils seront marqués « Vendu ».</p>
+    html += `<div class="section-title"><span>En cours (${stock.length})</span></div>
+      <p class="hint">Pas encore comptés dans les ventes de la session tant qu'ils ne sont pas marqués « Vendu ».</p>
       <div class="list">${stock.map(it => itemRow(it, true)).join('')}</div>`;
   }
   return html;
@@ -618,7 +625,7 @@ function rangeStart() {
 }
 function soldInRange() {
   const lim = rangeStart();
-  return state.items.filter(i => isSold(i) && i.soldAt && (!lim || i.soldAt >= lim));
+  return state.items.filter(i => isSold(i) && (!lim || !i.soldAt || i.soldAt >= lim));
 }
 
 function viewStats() {
@@ -637,13 +644,19 @@ function viewStats() {
       <p>Les graphiques apparaîtront dès qu'un article sera passé en « Vendu » sur la période choisie.</p></div>`;
   }
 
-  const sum = summarize(sold);
-  let asso = 0;
   const lim = rangeStart();
-  for (const s of state.sessions) if (!lim || s.start >= lim) asso += sessionStats(s).asso;
+  let totalFees = 0, asso = 0;
+  for (const s of state.sessions) {
+    if (!lim || s.start >= lim) {
+      const st = sessionStats(s);
+      asso += st.asso;
+      totalFees += st.fees;
+    }
+  }
+  const sum = summarize(sold, totalFees);
   const delays = sold.filter(i => i.listedAt && i.soldAt).map(i => Math.max(0, daysBetween(i.listedAt, i.soldAt)));
   const avgDelay = delays.length ? Math.round(delays.reduce((a, b) => a + b, 0) / delays.length) : null;
-  const stockValue = listed.reduce((a, i) => a + (Number(i.listPrice) || 0), 0);
+  const stockValue = listed.reduce((a, i) => a + effectivePrice(i), 0);
   const splitLabel = ui.statsSplit === 'platform' ? 'plateforme' : 'catégorie';
 
   html += `
@@ -652,8 +665,8 @@ function viewStats() {
       <div class="tile accent"><div class="l">Pour l'association</div><div class="v">${moneyShort(asso)}</div><div class="d">calculé dans les sessions</div></div>
       <div class="tile"><div class="l">Articles vendus</div><div class="v">${num(sum.count)}</div><div class="d">${money(sum.gross / sum.count)} en moyenne</div></div>
       <div class="tile"><div class="l">Délai de vente</div><div class="v">${avgDelay == null ? '—' : plural(avgDelay, 'jour')}</div><div class="d">en moyenne</div></div>
-      <div class="tile"><div class="l">En ligne</div><div class="v">${num(listed.length)}</div><div class="d">${money(stockValue)} affichés</div></div>
-      <div class="tile"><div class="l">Frais à ma charge</div><div class="v">${moneyShort(sum.fees)}</div><div class="d">${sum.gross ? Math.round(sum.fees / sum.gross * 100) + ' % des ventes' : '—'}</div></div>
+      <div class="tile"><div class="l">En cours</div><div class="v">${num(listed.length)}</div><div class="d">${money(stockValue)} en cours</div></div>
+      <div class="tile"><div class="l">Frais sessions</div><div class="v">${moneyShort(sum.fees)}</div><div class="d">${sum.gross ? Math.round(sum.fees / sum.gross * 100) + ' % des ventes' : '—'}</div></div>
     </div>
 
     <section class="card">
@@ -679,18 +692,17 @@ function viewStats() {
 
     <div class="section-title"><span>Meilleures ventes</span></div>
     <div class="list">
-      ${[...sold].sort((a, b) => b.salePrice - a.salePrice).slice(0, 5).map((it, i) => `
+      ${[...sold].sort((a, b) => effectivePrice(b) - effectivePrice(a)).slice(0, 5).map((it, i) => `
         <button class="row" data-action="open-item" data-id="${it.id}">
           <span class="muted" style="width:18px;font-weight:600">${i + 1}</span>
           <span class="dot" style="background:${colorOf('category', it.categoryId)}"></span>
-          <span class="grow"><div class="t">${esc(it.title)}</div><div class="s">${esc(nameOf('platform', it.platformId))} · ${esc(fmtShort(it.soldAt))}</div></span>
-          <span class="r">${money(it.salePrice)}</span>
+          <span class="grow"><div class="t">${esc(it.title)}</div><div class="s">${esc(nameOf('platform', it.platformId))}${it.soldAt ? ' · ' + esc(fmtShort(it.soldAt)) : ''}</div></span>
+          <span class="r">${money(effectivePrice(it))}</span>
         </button>`).join('')}
     </div>`;
   return html;
 }
 
-/* Données du graphique : colonnes (mois ou sessions) × séries (catégories ou plateformes) */
 function chartData() {
   const kind = ui.statsSplit;
   const sold = soldInRange();
@@ -704,13 +716,14 @@ function chartData() {
 
   let cols = [];
   if (ui.statsGroup === 'month') {
-    const months = sold.map(i => i.soldAt.slice(0, 7)).sort();
+    const dated = sold.filter(i => i.soldAt);
+    const months = dated.map(i => i.soldAt.slice(0, 7)).sort();
     const lim = rangeStart();
     let cur = (lim || months[0] + '-01').slice(0, 7);
     const end = todayISO().slice(0, 7);
     while (cur <= end) {
       const d = parseISO(cur + '-01');
-      cols.push({ id: cur, label: fmtDate(cur + '-01', { month: 'short' }).replace('.', ''), title: fmtDate(cur + '-01', { month: 'long', year: 'numeric' }), items: sold.filter(i => i.soldAt.startsWith(cur)) });
+      cols.push({ id: cur, label: fmtDate(cur + '-01', { month: 'short' }).replace('.', ''), title: fmtDate(cur + '-01', { month: 'long', year: 'numeric' }), items: dated.filter(i => i.soldAt.startsWith(cur)) });
       d.setMonth(d.getMonth() + 1); cur = toISO(d).slice(0, 7);
     }
   } else {
@@ -724,7 +737,7 @@ function chartData() {
     for (const it of c.items) {
       const raw = kind === 'platform' ? it.platformId : it.categoryId;
       const k = keys.has(raw) ? raw : '__other';
-      vals[k] += ui.statsMetric === 'amount' ? (Number(it.salePrice) || 0) : 1;
+      vals[k] += ui.statsMetric === 'amount' ? effectivePrice(it) : 1;
     }
     return Object.assign(c, { vals, total: Object.values(vals).reduce((a, b) => a + b, 0) });
   });
@@ -743,7 +756,6 @@ function statsTable() {
   </table></div>`;
 }
 
-/* ---------- Graphique en colonnes empilées (SVG) ---------- */
 let chartModel = null;
 const MAX_COLUMNS = 12;
 
@@ -974,14 +986,101 @@ function pillGroup(name, kind, selected) {
 /* ---------- Article : ajout / modification ---------- */
 function itemSheet(id, opts = {}) {
   const it = id ? getItem(id) : null;
+  const quickSession = !!opts.sessionQuick && !it;
   const t = todayISO();
   const last = [...state.items].sort((a, b) => b.createdAt - a.createdAt)[0];
   const v = it || Object.assign({
     title: '', details: '', listPrice: '', listedAt: t, status: 'listed',
     platformId: last?.platformId || state.platforms[0]?.id, categoryId: last?.categoryId || state.categories[0]?.id,
-    sessionId: defaultSessionId(), salePrice: '', soldAt: t, fees: '', notes: '',
+    sessionId: defaultSessionId(), salePrice: '', soldAt: t, notes: '',
   }, opts.prefill || {});
   const soldMode = isSold(v);
+  const currentPrice = soldMode ? (v.salePrice !== '' && v.salePrice != null ? v.salePrice : v.listPrice) : v.listPrice;
+
+  if (quickSession) {
+    openSheet(`
+      <form id="f-item" autocomplete="off">
+        <div class="sheet-head">
+          <button type="button" data-action="close-sheet">Annuler</button>
+          <h2>Nouvel article</h2>
+          <button type="submit" class="strong">Ajouter</button>
+        </div>
+        <div class="field-group">
+          <label class="field"><span>Libellé de l'article</span>
+            <input name="title" required maxlength="90" value="${esc(v.title)}" placeholder="Ex. Veste en jean Levi's"></label>
+          <div class="field"><span>Statut</span>
+            <div class="segmented" id="mode" style="margin:6px 0 2px">
+              <button type="button" aria-pressed="${!soldMode}" data-mode="listed">En cours</button>
+              <button type="button" aria-pressed="${soldMode}" data-mode="sold">Vendu</button>
+            </div>
+          </div>
+          <label class="field"><span>Prix de vente</span>
+            <div class="suffix"><input name="price" inputmode="decimal" required value="${esc(numInput(currentPrice))}" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
+        </div>
+        <div class="field-group">
+          <label class="field"><span>Catégorie</span>
+            <select name="category">${state.categories.map(c => `<option value="${c.id}" ${c.id === v.categoryId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+            <option value="" ${!v.categoryId ? 'selected' : ''}>Sans catégorie</option></select></label>
+        </div>
+        <div class="field-group"><div class="field"><span>Plateforme</span>${pillGroup('platform', 'platform', v.platformId)}</div></div>
+        <div class="field-group">
+          <label class="field"><span>Session</span>${sessionSelect('session', v.sessionId)}</label>
+        </div>
+        <div class="field-group">
+          <label class="field"><span>Note (facultatif)</span><textarea name="notes" maxlength="400" placeholder="Précision ou remarque…">${esc(v.notes || '')}</textarea></label>
+        </div>
+        <div class="btn-stack">
+          <button type="submit" class="btn primary" data-next="0">Ajouter l'article</button>
+          <button type="submit" class="btn tinted" data-next="1">${ICON.plus} Ajouter et saisir le suivant</button>
+        </div>
+      </form>`, sheet => {
+      const f = sheet.querySelector('#f-item');
+      let mode = soldMode ? 'sold' : 'listed';
+      let next = false;
+      if (!opts.prefill) setTimeout(() => f.title.focus(), 300);
+      sheet.querySelectorAll('#mode [data-mode]').forEach(b => b.addEventListener('click', () => {
+        mode = b.dataset.mode;
+        sheet.querySelectorAll('#mode [data-mode]').forEach(x => x.setAttribute('aria-pressed', x === b));
+      }));
+      sheet.querySelectorAll('[data-next]').forEach(b => b.addEventListener('click', () => { next = b.dataset.next === '1'; }));
+
+      f.addEventListener('submit', e => {
+        e.preventDefault();
+        const title = f.title.value.trim();
+        if (!title) return toast('Indiquez le libellé de l\'article');
+        const rawPrice = f.price.value.trim();
+        if (rawPrice === '') return toast('Indiquez le prix de vente');
+        const price = round(parseNum(rawPrice));
+        if (mode === 'sold' && price <= 0) return toast('Indiquez un prix de vente supérieur à 0');
+        const platformId = (f.querySelector('input[name=platform]:checked') || {}).value || null;
+        const sessionId = f.session.value || null;
+        const ni = {
+          id: uid(),
+          createdAt: Date.now(),
+          title,
+          details: '',
+          platformId,
+          categoryId: f.category.value || null,
+          sessionId,
+          status: mode,
+          listPrice: price,
+          listedAt: mode === 'listed' ? t : '',
+          salePrice: mode === 'sold' ? price : '',
+          soldAt: mode === 'sold' ? t : null,
+          notes: f.notes.value.trim(),
+        };
+        state.items.push(ni);
+        save(); render();
+        toast((mode === 'sold' ? 'Vente ajoutée' : 'Article en cours') + (sessionId ? ' · ' + sessionName(sessionId) : ''));
+        if (next) {
+          itemSheet(null, { sessionQuick: true, prefill: { platformId, categoryId: ni.categoryId, sessionId, status: mode } });
+        } else {
+          closeSheet();
+        }
+      });
+    });
+    return;
+  }
 
   openSheet(`
     <form id="f-item" autocomplete="off">
@@ -991,11 +1090,11 @@ function itemSheet(id, opts = {}) {
         <button type="submit" class="strong">${it ? 'Enregistrer' : 'Ajouter'}</button>
       </div>
       ${!it ? `<div class="segmented" id="mode">
-        <button type="button" aria-pressed="${!soldMode}" data-mode="listed">Mis en vente</button>
-        <button type="button" aria-pressed="${soldMode}" data-mode="sold">Déjà vendu</button>
+        <button type="button" aria-pressed="${!soldMode}" data-mode="listed">En cours</button>
+        <button type="button" aria-pressed="${soldMode}" data-mode="sold">Vendu</button>
       </div>` : ''}
       <div class="field-group">
-        <label class="field"><span>Article</span>
+        <label class="field"><span>Libellé</span>
           <input name="title" required maxlength="90" value="${esc(v.title)}" placeholder="Ex. Veste en jean Levi's"></label>
         <label class="field"><span>Détails (facultatif)</span>
           <input name="details" maxlength="90" value="${esc(v.details || '')}" placeholder="Taille, marque, état…"></label>
@@ -1003,7 +1102,6 @@ function itemSheet(id, opts = {}) {
       <div class="field-group">
         <label class="field"><span>Session</span>${sessionSelect('session', v.sessionId)}</label>
       </div>
-      ${!state.sessions.length ? '<p class="hint">Aucune session pour l\'instant : créez-en une dans l\'onglet Sessions pour regrouper les ventes à reverser.</p>' : ''}
       <div class="field-group"><div class="field"><span>Plateforme</span>${pillGroup('platform', 'platform', v.platformId)}</div></div>
       <div class="field-group">
         <label class="field"><span>Catégorie</span>
@@ -1020,10 +1118,6 @@ function itemSheet(id, opts = {}) {
           <label class="field"><span>Vendu à</span>
             <div class="suffix"><input name="salePrice" inputmode="decimal" value="${esc(numInput(v.salePrice))}" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
           <label class="field"><span>Vendu le</span><input type="date" name="soldAt" value="${esc(v.soldAt || t)}"></label>
-        </div>
-        <div class="field-group">
-          <label class="field"><span>Frais à ma charge (boost, port offert, emballage…)</span>
-            <div class="suffix"><input name="fees" inputmode="decimal" value="${esc(numInput(v.fees))}" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
         </div>
       </div>
       <div class="field-group">
@@ -1049,7 +1143,7 @@ function itemSheet(id, opts = {}) {
     f.addEventListener('submit', e => {
       e.preventDefault();
       const title = f.title.value.trim();
-      if (!title) return toast('Indiquez le nom de l\'article');
+      if (!title) return toast('Indiquez le libellé de l\'article');
       const platformId = (f.querySelector('input[name=platform]:checked') || {}).value || null;
       const data = {
         title, details: f.details.value.trim(), platformId, categoryId: f.category.value || null, sessionId: f.session.value || null,
@@ -1062,7 +1156,7 @@ function itemSheet(id, opts = {}) {
         if (salePrice <= 0) return toast('Indiquez le prix de vente');
         const soldAt = f.soldAt.value || t;
         if (data.listedAt && soldAt < data.listedAt) return toast('La date de vente est avant la mise en ligne');
-        Object.assign(data, { salePrice, soldAt, fees: round(parseNum(f.fees.value)), status: 'sold' });
+        Object.assign(data, { salePrice, soldAt, status: 'sold' });
       } else if (!it) {
         data.status = 'listed';
         if (data.listPrice === '') return toast('Indiquez le prix affiché');
@@ -1076,7 +1170,7 @@ function itemSheet(id, opts = {}) {
         ui.filter = ni.status; ui.search = '';
         if (ui.session !== 'all' && ui.session !== (ni.sessionId || 'none')) ui.session = 'all';
         save(); render();
-        toast((sold ? 'Vente ajoutée' : 'Article mis en vente') + (ni.sessionId ? ' · ' + sessionName(ni.sessionId) : ''));
+        toast((sold ? 'Vente ajoutée' : 'Article en cours') + (ni.sessionId ? ' · ' + sessionName(ni.sessionId) : ''));
         if (next) itemSheet(null, { prefill: { platformId, categoryId: data.categoryId, sessionId: data.sessionId, listedAt: data.listedAt, ...(sold ? { status: 'sold', soldAt: data.soldAt } : {}) } });
         else closeSheet();
       }
@@ -1091,8 +1185,8 @@ function itemDetail(id) {
   const s = getSession(it.sessionId);
   let primary = '';
   if (it.status === 'listed') primary = `<button class="btn primary" data-action="sell" data-id="${id}">${ICON.tag} Marquer comme vendu</button>`;
-  else if (it.status === 'withdrawn') primary = `<button class="btn primary" data-action="relist" data-id="${id}">${ICON.undo} Remettre en vente</button>`;
-  const statusBadge = it.status === 'sold' ? '<span class="badge done">Vendu</span>' : it.status === 'listed' ? '<span class="badge live">En vente</span>' : '<span class="badge">Retiré</span>';
+  else if (it.status === 'withdrawn') primary = `<button class="btn primary" data-action="relist" data-id="${id}">${ICON.undo} Remettre en cours</button>`;
+  const statusBadge = it.status === 'sold' ? '<span class="badge done">Vendu</span>' : it.status === 'listed' ? '<span class="badge live">En cours</span>' : '<span class="badge">Retiré</span>';
 
   openSheet(`
     <div class="sheet-head"><button data-action="close-sheet">Fermer</button><h2>Article</h2><button data-action="edit-item" data-id="${id}" class="strong">Modifier</button></div>
@@ -1104,24 +1198,20 @@ function itemDetail(id) {
       <h3 class="detail-title">${esc(it.title)}</h3>
       <p class="small muted" style="margin:3px 0 0;display:flex;align-items:center;gap:6px"><i class="dot" style="background:${colorOf('category', it.categoryId)};width:8px;height:8px"></i>${esc(nameOf('category', it.categoryId))}${it.details ? ' · ' + esc(it.details) : ''}</p>
       <div class="price-line">
-        ${isSold(it)
-          ? `<div><span class="l">Vendu</span><b>${money(it.salePrice)}</b></div>
-             <div><span class="l">Frais</span><b>${it.fees ? '−' + money(it.fees) : '—'}</b></div>
-             <div><span class="l">Net</span><b>${money(itemNet(it))}</b></div>`
-          : `<div><span class="l">Prix affiché</span><b>${it.listPrice === '' ? '—' : money(it.listPrice)}</b></div>
-             <div><span class="l">En ligne depuis</span><b>${it.listedAt ? plural(Math.max(0, daysBetween(it.listedAt, todayISO())), 'jour') : '—'}</b></div>`}
+        <div><span class="l">${isSold(it) ? 'Prix de vente' : 'Prix'}</span><b>${effectivePrice(it) || it.listPrice === 0 ? money(effectivePrice(it)) : '—'}</b></div>
+        ${!isSold(it) && it.listedAt ? `<div><span class="l">En cours depuis</span><b>${plural(Math.max(0, daysBetween(it.listedAt, todayISO())), 'jour')}</b></div>` : ''}
       </div>
     </section>
     <div class="list">
       <div class="row"><span class="grow muted">Session</span><span>${s ? `<a href="#session-${s.id}">${esc(s.name)}</a>` : '<span class="muted">Aucune session</span>'}</span></div>
-      <div class="row"><span class="grow muted">Mis en ligne</span><span>${it.listedAt ? esc(fmtDate(it.listedAt)) : '—'}</span></div>
-      ${isSold(it) ? `<div class="row"><span class="grow muted">Vendu le</span><span>${esc(fmtDate(it.soldAt))}${it.listedAt ? ` <span class="muted small">(${daysBetween(it.listedAt, it.soldAt) <= 0 ? 'le jour même' : 'en ' + plural(daysBetween(it.listedAt, it.soldAt), 'jour')})</span>` : ''}</span></div>` : ''}
+      ${it.listedAt ? `<div class="row"><span class="grow muted">Ajouté le</span><span>${esc(fmtDate(it.listedAt))}</span></div>` : ''}
+      ${isSold(it) && it.soldAt ? `<div class="row"><span class="grow muted">Vendu le</span><span>${esc(fmtDate(it.soldAt))}</span></div>` : ''}
     </div>
-    ${isSold(it) && !s ? '<p class="hint">Cette vente n\'est rattachée à aucune session : elle ne compte pas dans les reversements. Touchez « Modifier » pour choisir une session.</p>' : ''}
+    ${isSold(it) && !s ? '<p class="hint">Cette vente n\'est rattachée à aucune session : touchez « Modifier » pour choisir une session.</p>' : ''}
     ${it.notes ? `<p class="hint">${esc(it.notes)}</p>` : ''}
     <div class="btn-stack">${primary}</div>
     <div class="action-list mt">
-      ${isSold(it) ? `<button data-action="unsell" data-id="${id}">${ICON.undo} Annuler la vente (remettre en vente)</button>` : ''}
+      ${isSold(it) ? `<button data-action="unsell" data-id="${id}">${ICON.undo} Annuler la vente (remettre en cours)</button>` : ''}
       ${it.status === 'listed' ? `<button data-action="withdraw" data-id="${id}">${ICON.pause} Retirer de la vente</button>` : ''}
       <button data-action="duplicate-item" data-id="${id}">${ICON.copy} Dupliquer (article similaire)</button>
       <button class="danger" data-action="delete-item" data-id="${id}">${ICON.trash} Supprimer l'article</button>
@@ -1138,12 +1228,10 @@ function sellSheet(id) {
       <div class="sheet-head"><button type="button" data-action="close-sheet">Annuler</button><h2>Article vendu</h2><button type="submit" class="strong">Valider</button></div>
       <p class="confirm-text"><b style="color:var(--text)">${esc(it.title)}</b> · ${esc(nameOf('platform', it.platformId))}</p>
       <div class="field-group field-row">
-        <label class="field"><span>Vendu à</span><div class="suffix"><input name="salePrice" inputmode="decimal" value="${esc(numInput(it.listPrice))}"><em>${esc(currencySymbol())}</em></div></label>
-        <label class="field"><span>Vendu le</span><input type="date" name="soldAt" value="${t}"></label>
+        <label class="field"><span>Prix de vente</span><div class="suffix"><input name="salePrice" inputmode="decimal" value="${esc(numInput(effectivePrice(it)))}"><em>${esc(currencySymbol())}</em></div></label>
+        <label class="field"><span>Date</span><input type="date" name="soldAt" value="${t}"></label>
       </div>
       <div class="field-group">
-        <label class="field"><span>Frais à ma charge (boost, port offert, emballage…)</span>
-          <div class="suffix"><input name="fees" inputmode="decimal" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
         <label class="field"><span>Session</span>${sessionSelect('session', sid)}</label>
       </div>
       <button type="submit" class="btn primary">${ICON.check} Valider la vente</button>
@@ -1154,8 +1242,7 @@ function sellSheet(id) {
       const salePrice = round(parseNum(f.salePrice.value));
       if (salePrice <= 0) return toast('Indiquez le prix de vente');
       const soldAt = f.soldAt.value || t;
-      if (it.listedAt && soldAt < it.listedAt) return toast('La date de vente est avant la mise en ligne');
-      Object.assign(it, { salePrice, soldAt, fees: round(parseNum(f.fees.value)), status: 'sold', sessionId: f.session.value || null });
+      Object.assign(it, { salePrice, soldAt, status: 'sold', sessionId: f.session.value || null });
       save(); closeSheet(); render();
       toast(`Vendu ${money(salePrice)}${it.sessionId ? ' · ' + sessionName(it.sessionId) : ' · sans session'}`);
     });
@@ -1169,8 +1256,17 @@ function sessionSheet(id) {
   let v = s;
   if (!s) {
     const lastEnd = state.sessions.map(x => x.end || x.start).sort().pop();
-    const start = lastEnd && lastEnd < t ? addDays(lastEnd, 1) : (state.items.filter(isSold).map(i => i.soldAt).sort()[0] || t.slice(0, 8) + '01');
-    v = { name: '', start: start > t ? t : start, end: t, percent: state.settings.defaultPercent, base: state.settings.defaultBase, notes: '' };
+    const start = lastEnd && lastEnd < t ? addDays(lastEnd, 1) : (state.items.filter(isSold).map(i => i.soldAt).filter(Boolean).sort()[0] || t.slice(0, 8) + '01');
+    v = {
+      name: '',
+      start: start > t ? t : start,
+      end: t,
+      percent: state.settings.defaultPercent,
+      base: state.settings.defaultBase,
+      sessionFeeLabel: 'Frais de session',
+      sessionFee: '',
+      notes: '',
+    };
   }
   openSheet(`
     <form id="f-session" autocomplete="off">
@@ -1186,6 +1282,12 @@ function sessionSheet(id) {
       <div class="field-group field-row">
         <label class="field"><span>Du</span><input type="date" name="start" required value="${esc(v.start)}"></label>
         <label class="field"><span>Au</span><input type="date" name="end" required value="${esc(v.end || v.start)}"></label>
+      </div>
+      <div class="field-group field-row">
+        <label class="field"><span>Libellé des frais (facultatif)</span>
+          <input name="feeLabel" maxlength="60" value="${esc(v.sessionFeeLabel || 'Frais de session')}" placeholder="Ex. Frais communs, Port…"></label>
+        <label class="field"><span>Montant des frais</span>
+          <div class="suffix"><input name="sessionFee" inputmode="decimal" value="${esc(numInput(v.sessionFee))}" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
       </div>
       <p class="hint" id="period-hint"></p>
       <div class="field-group">
@@ -1211,12 +1313,14 @@ function sessionSheet(id) {
     const updateHint = () => {
       const start = f.start.value, end = f.end.value || start;
       const hint = sheet.querySelector('#period-hint');
+      const feeVal = round(Math.max(0, parseNum(f.sessionFee.value)));
       if (s) {
-        const st = sessionStats(Object.assign({}, s, { percent: parseNum(f.percent.value), base }));
-        hint.innerHTML = `${plural(st.count, 'vente')} dans cette session · ${money(st.gross)} · <b>${money(st.asso)}</b> pour l'association`;
+        const st = sessionStats(Object.assign({}, s, { percent: parseNum(f.percent.value), base, sessionFee: feeVal }));
+        hint.innerHTML = `${plural(st.count, 'vente')} · brut ${money(st.gross)} · net ${money(st.net)} · <b>${money(st.asso)}</b> pour l'asso`;
       } else {
         const n = start ? orphansInPeriod(start, end).length : 0;
-        hint.textContent = n ? `${plural(n, 'article')} sans session sur cette période ${n > 1 ? 'seront rattachés' : 'sera rattaché'} automatiquement à la nouvelle session.` : 'Les articles ajoutés ensuite pourront être rattachés à cette session.';
+        const baseMsg = n ? `${plural(n, 'article')} sans session sur cette période ${n > 1 ? 'seront rattachés' : 'sera rattaché'} automatiquement. ` : '';
+        hint.textContent = baseMsg + (feeVal > 0 ? `Frais communs déduits du total : ${money(feeVal)}.` : 'Les frais de la session sont déduits pour obtenir le net.');
       }
     };
     ['input', 'change'].forEach(ev => f.addEventListener(ev, updateHint));
@@ -1227,10 +1331,12 @@ function sessionSheet(id) {
       const name = f.name.value.trim();
       const start = f.start.value, end = f.end.value || start;
       const percent = parseNum(f.percent.value);
+      const sessionFee = round(Math.max(0, parseNum(f.sessionFee.value)));
+      const sessionFeeLabel = f.feeLabel.value.trim() || 'Frais de session';
       if (!name) return toast('Donnez un nom à la session');
       if (end < start) return toast('La date de fin doit être après la date de début');
       if (percent < 0 || percent > 100) return toast('Le pourcentage doit être entre 0 et 100');
-      const data = { name, start, end, percent, base, notes: f.notes.value.trim() };
+      const data = { name, start, end, percent, base, sessionFee, sessionFeeLabel, notes: f.notes.value.trim() };
       if (s) { Object.assign(s, data); save(); closeSheet(); render(); toast('Session modifiée'); }
       else {
         const ns = Object.assign({ id: uid(), paid: null, createdAt: Date.now() }, data);
@@ -1251,7 +1357,7 @@ function sessionMenu(id) {
     <div class="action-list">
       <button data-action="report" data-id="${id}">${ICON.doc} Bilan pour l'association</button>
       <button data-action="export-csv" data-id="${id}">${ICON.table} Exporter en tableur (CSV)</button>
-      <button data-action="edit-session" data-id="${id}">${ICON.edit} Modifier la session</button>
+      <button data-action="edit-session" data-id="${id}">${ICON.edit} Modifier la session (dont frais)</button>
     </div>
     <div class="action-list"><button class="danger" data-action="delete-session" data-id="${id}">${ICON.trash} Supprimer la session</button></div>
     <button class="btn" data-action="close-sheet">Annuler</button>`);
@@ -1276,8 +1382,7 @@ function reportSheet(id) {
         <div><div class="l">Net</div><div class="v">${money(st.net)}</div></div>
       </div>
     </section>
-    ${st.listedCount ? `<p class="hint">${plural(st.listedCount, 'article')} de cette session ${st.listedCount > 1 ? 'sont' : 'est'} encore en vente et ne ${st.listedCount > 1 ? 'figurent' : 'figure'} pas sur le bilan.</p>` : ''}
-    ${!state.settings.assoName ? '<p class="hint">Astuce : renseignez le nom de l\'association dans Réglages pour qu\'il apparaisse sur le bilan.</p>' : ''}
+    ${st.listedCount ? `<p class="hint">${plural(st.listedCount, 'article')} de cette session ${st.listedCount > 1 ? 'sont' : 'est'} encore en cours et ne ${st.listedCount > 1 ? 'figurent' : 'figure'} pas sur le bilan.</p>` : ''}
     <div class="btn-stack">
       ${canShare ? `<button class="btn primary" data-action="pdf-share" data-id="${id}">${ICON.share} Envoyer le PDF…</button>` : ''}
       <button class="btn ${canShare ? 'tinted' : 'primary'}" data-action="pdf-download" data-id="${id}">${ICON.download} Télécharger le PDF</button>
@@ -1285,7 +1390,7 @@ function reportSheet(id) {
     </div>`);
 }
 
-function pdfText(s) { return String(s ?? '').replace(/[  ]/g, ' ').replace(/→/g, '-').replace(/[’]/g, "'").replace(/[−]/g, '-'); }
+function pdfText(s) { return String(s ?? '').replace(/[\u202f\u00a0]/g, ' ').replace(/→/g, '-').replace(/[’]/g, "'").replace(/[−]/g, '-'); }
 
 function buildPdf(id) {
   if (!window.jspdf) throw new Error('Module PDF non chargé');
@@ -1320,8 +1425,8 @@ function buildPdf(id) {
   const boxW = (W - 2 * M - 12) / 4, boxH = 22;
   const kpis = [
     ['Total des ventes', m(st.gross), plural(st.count, 'article vendu', 'articles vendus')],
-    ['Frais déduits', m(st.fees), st.base === 'net' ? 'déduits avant calcul' : 'non déduits'],
-    ['Pourcentage', pdfText(pctFmt(st.pct)), st.base === 'net' ? 'du net ' + pdfText(money(st.net)) : 'du prix de vente'],
+    [st.feeLabel, m(st.fees), 'net : ' + m(st.net)],
+    ['Pourcentage', pdfText(pctFmt(st.pct)), st.base === 'net' ? 'du net ' + m(st.net) : 'du prix de vente'],
     ['Montant à reverser', m(st.asso), set.assoName ? pdfText(set.assoName) : 'à l\'association'],
   ];
   kpis.forEach((k, i) => {
@@ -1330,7 +1435,7 @@ function buildPdf(id) {
     if (hl) doc.setFillColor(...ACC); else doc.setFillColor(244, 245, 247);
     doc.roundedRect(x, y, boxW, boxH, 2.5, 2.5, 'F');
     doc.setTextColor(...(hl ? [255, 255, 255] : MUTED)); doc.setFontSize(8); doc.setFont('helvetica', 'normal');
-    doc.text(pdfText(k[0]), x + 3.5, y + 6);
+    doc.text(doc.splitTextToSize(pdfText(k[0]), boxW - 7)[0], x + 3.5, y + 6);
     doc.setTextColor(...(hl ? [255, 255, 255] : INK)); doc.setFontSize(13); doc.setFont('helvetica', 'bold');
     doc.text(k[1], x + 3.5, y + 13.5);
     doc.setTextColor(...(hl ? [225, 245, 240] : MUTED)); doc.setFontSize(7.5); doc.setFont('helvetica', 'normal');
@@ -1347,7 +1452,6 @@ function buildPdf(id) {
   };
   const rightCols = from => d => { if (d.column.index >= from) d.cell.styles.halign = 'right'; };
 
-  // Deux récapitulatifs côte à côte : plateformes et catégories
   const half = (W - 2 * M - 8) / 2;
   const recap = (title, kind, x) => {
     doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
@@ -1368,32 +1472,34 @@ function buildPdf(id) {
   if (y > 255) { doc.addPage(); y = 20; }
   doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
   doc.text('Détail des ventes', M, y);
-  const list = [...st.items].sort((a, b) => a.soldAt.localeCompare(b.soldAt) || a.createdAt - b.createdAt);
+  const list = [...st.items].sort((a, b) => (a.soldAt || '').localeCompare(b.soldAt || '') || a.createdAt - b.createdAt);
   doc.autoTable(Object.assign({}, tableStyles, {
     startY: y + 3,
-    head: [['Date', 'Article', 'Plateforme', 'Prix', 'Frais', 'Net']],
+    head: [['Date', 'Article', 'Plateforme', 'Catégorie', 'Prix']],
     body: list.length ? list.map(it => [
-      fmtDate(it.soldAt, { day: '2-digit', month: '2-digit', year: '2-digit' }),
-      pdfText(it.title), pdfText(nameOf('platform', it.platformId)),
-      m(it.salePrice), it.fees ? m(it.fees) : '-', m(itemNet(it)),
-    ]) : [['', 'Aucune vente', '', '', '', '']],
-    foot: [['', `Total (${st.count})`, '', m(st.gross), m(st.fees), m(st.net)]],
-    columnStyles: { 0: { cellWidth: 19 }, 2: { cellWidth: 28 }, 3: { cellWidth: 24 }, 4: { cellWidth: 20 }, 5: { cellWidth: 24 } },
-    didParseCell: rightCols(3),
+      it.soldAt ? fmtDate(it.soldAt, { day: '2-digit', month: '2-digit', year: '2-digit' }) : '-',
+      pdfText(it.title),
+      pdfText(nameOf('platform', it.platformId)),
+      pdfText(nameOf('category', it.categoryId)),
+      m(effectivePrice(it)),
+    ]) : [['', 'Aucune vente', '', '', '']],
+    foot: [['', `Total (${st.count})`, '', '', m(st.gross)]],
+    columnStyles: { 0: { cellWidth: 20 }, 2: { cellWidth: 28 }, 3: { cellWidth: 34 }, 4: { cellWidth: 26 } },
+    didParseCell: rightCols(4),
   }));
   y = doc.lastAutoTable.finalY + 10;
 
   if (y > 248) { doc.addPage(); y = 20; }
-  const bx = W - M - 92;
+  const bx = W - M - 96;
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
   const line = (label, val, yy) => { doc.setTextColor(...MUTED); doc.text(pdfText(label), bx, yy); doc.setTextColor(...INK); doc.text(val, W - M, yy, { align: 'right' }); };
   line('Total des ventes', m(st.gross), y + 5);
-  if (st.base === 'net') { line('Frais à la charge du vendeur', '- ' + m(st.fees), y + 11); line('Base de calcul (net)', m(st.net), y + 17); }
-  else line('Base de calcul (prix de vente)', m(st.gross), y + 11);
-  const ly = y + (st.base === 'net' ? 23 : 17);
-  line(`Part association (${pctFmt(st.pct)})`, m(st.asso), ly);
+  line(st.feeLabel, '- ' + m(st.fees), y + 11);
+  line('Net de la session', m(st.net), y + 17);
+  const ly = y + 23;
+  line(`Part association (${pctFmt(st.pct)} ${st.base === 'net' ? 'du net' : 'des ventes'})`, m(st.asso), ly);
   doc.setDrawColor(...LINE); doc.setLineWidth(0.3); doc.line(bx, ly + 3, W - M, ly + 3);
-  doc.setFillColor(...ACC); doc.roundedRect(bx - 3, ly + 5, 95, 11, 2, 2, 'F');
+  doc.setFillColor(...ACC); doc.roundedRect(bx - 3, ly + 5, 99, 11, 2, 2, 'F');
   doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5);
   doc.text('Montant à reverser', bx, ly + 12.2); doc.text(m(st.asso), W - M - 2, ly + 12.2, { align: 'right' });
   if (s.paid) {
@@ -1424,16 +1530,26 @@ function buildCsv(id) {
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const n = v => String(v).replace('.', ',');
   const rows = [
-    [q('Session'), q(s.name)], [q('Période'), q(fmtRange(s.start, s.end))], [q('Association'), q(state.settings.assoName)], [],
-    ['Date de vente', 'Article', 'Détails', 'Plateforme', 'Catégorie', 'Prix de vente', 'Frais', 'Net'].map(q),
-    ...[...st.items].sort((a, b) => a.soldAt.localeCompare(b.soldAt)).map(it => [
-      q(it.soldAt), q(it.title), q(it.details || ''), q(nameOf('platform', it.platformId)), q(nameOf('category', it.categoryId)),
-      n(it.salePrice), n(it.fees || 0), n(itemNet(it))]),
+    [q('Session'), q(s.name)],
+    [q('Période'), q(fmtRange(s.start, s.end))],
+    [q('Association'), q(state.settings.assoName)],
     [],
-    ['', q('Total'), '', '', '', n(st.gross), n(st.fees), n(st.net)],
-    ['', q(`Part association (${n(st.pct)} % ${st.base === 'net' ? 'du net' : 'du prix de vente'})`), '', '', '', '', '', n(st.asso)],
+    ['Date', 'Article', 'Plateforme', 'Catégorie', 'Note', 'Prix de vente'].map(q),
+    ...[...st.items].sort((a, b) => (a.soldAt || '').localeCompare(b.soldAt || '')).map(it => [
+      q(it.soldAt || ''),
+      q(it.title),
+      q(nameOf('platform', it.platformId)),
+      q(nameOf('category', it.categoryId)),
+      q(it.notes || ''),
+      n(effectivePrice(it)),
+    ]),
+    [],
+    ['', q('Total des ventes'), '', '', '', n(st.gross)],
+    ['', q(st.feeLabel), '', '', '', n(-st.fees)],
+    ['', q('Net de la session'), '', '', '', n(st.net)],
+    ['', q(`Part association (${n(st.pct)} % ${st.base === 'net' ? 'du net' : 'des ventes'})`), '', '', '', n(st.asso)],
   ];
-  const csv = '﻿' + rows.map(r => r.join(';')).join('\r\n');
+  const csv = '\ufeff' + rows.map(r => r.join(';')).join('\r\n');
   return { blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }), filename: `Ventes_${slug(s.name)}_${s.start}.csv` };
 }
 
@@ -1482,20 +1598,18 @@ const actions = {
   'sell': el => sellSheet(el.dataset.id),
   'unsell': el => {
     const it = getItem(el.dataset.id);
-    Object.assign(it, { status: 'listed', soldAt: null, salePrice: '', fees: '' });
-    save(); render(); itemDetail(it.id); toast('Vente annulée · article remis en vente');
+    Object.assign(it, { status: 'listed', soldAt: null, salePrice: '' });
+    save(); render(); itemDetail(it.id); toast('Vente annulée · remis en cours');
   },
   'session-items': el => { ui.session = el.dataset.id; ui.filter = 'sold'; ui.search = ''; location.hash = ''; },
   'session-add-item': el => {
-    ui.session = el.dataset.id; ui.search = '';
-    if (location.hash) location.hash = '';
-    setTimeout(() => itemSheet(), 30);
+    itemSheet(null, { sessionQuick: true, prefill: { sessionId: el.dataset.id } });
   },
   'withdraw': el => { const it = getItem(el.dataset.id); it.status = 'withdrawn'; save(); render(); toast('Article retiré de la vente'); },
-  'relist': el => { const it = getItem(el.dataset.id); it.status = 'listed'; save(); render(); toast('Article remis en vente'); },
+  'relist': el => { const it = getItem(el.dataset.id); it.status = 'listed'; save(); render(); toast('Article remis en cours'); },
   'duplicate-item': el => {
     const it = getItem(el.dataset.id);
-    itemSheet(null, { prefill: { title: it.title, details: it.details, platformId: it.platformId, categoryId: it.categoryId, sessionId: it.sessionId, listPrice: it.listPrice, listedAt: todayISO() } });
+    itemSheet(null, { prefill: { title: it.title, details: it.details, platformId: it.platformId, categoryId: it.categoryId, sessionId: it.sessionId, listPrice: it.listPrice, listedAt: todayISO(), notes: it.notes } });
   },
   'delete-item': async el => {
     const it = getItem(el.dataset.id);
@@ -1567,7 +1681,6 @@ const actions = {
   },
 };
 
-// Actions déclenchées depuis une feuille sans la fermer d'abord
 const KEEP_SHEET = ['close-sheet', 'pdf-share', 'pdf-download', 'export-csv'];
 
 document.addEventListener('click', e => {
@@ -1635,10 +1748,10 @@ window.addEventListener('hashchange', () => { closeSheet(true); render(); window
 let resizeTimer;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (route().name === 'stats') drawStatsChart(); }, 150); });
 
-try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) { /* */ }
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); } catch (e) { /* */ }
 try {
   if (!IN_ARTIFACT && 'serviceWorker' in navigator && location.protocol !== 'file:') {
-    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => { }));
   }
 } catch (e) { /* service worker indisponible */ }
 
