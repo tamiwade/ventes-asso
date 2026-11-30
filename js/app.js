@@ -6,7 +6,7 @@
 'use strict';
 
 const STORE_KEY = 'ventes-asso:v2';
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.2';
 
 const CURRENCIES = {
   EUR: { label: 'Euro (€)', dec: 2 },
@@ -253,11 +253,6 @@ function fmtDate(iso, opts = { day: 'numeric', month: 'short', year: 'numeric' }
   if (!iso) return '';
   return new Intl.DateTimeFormat('fr-FR', opts).format(parseISO(iso));
 }
-function fmtShort(iso) {
-  if (!iso) return '';
-  const sameYear = iso.slice(0, 4) === todayISO().slice(0, 4);
-  return fmtDate(iso, sameYear ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
-}
 function fmtRange(start, end) {
   if (!start) return '';
   if (!end || end === start) return fmtDate(start, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
@@ -391,8 +386,8 @@ function itemListHtml() {
   let list = scopedItems().filter(i => i.status === ui.filter);
   if (q) list = list.filter(i => (i.title + ' ' + (i.details || '') + ' ' + (i.notes || '') + ' ' + nameOf('category', i.categoryId) + ' ' + nameOf('platform', i.platformId)).toLowerCase().includes(q));
   const sorters = {
-    listed: (a, b) => (b.listedAt || '').localeCompare(a.listedAt || '') || b.createdAt - a.createdAt,
-    sold: (a, b) => (b.soldAt || '').localeCompare(a.soldAt || '') || b.createdAt - a.createdAt,
+    listed: (a, b) => b.createdAt - a.createdAt,
+    sold: (a, b) => b.createdAt - a.createdAt,
     withdrawn: (a, b) => b.createdAt - a.createdAt,
   };
   list.sort(sorters[ui.filter]);
@@ -414,12 +409,11 @@ function itemRow(it, hideSession = false) {
   const sess = ui.session === 'all' && !hideSession ? (getSession(it.sessionId) ? ' · ' + esc(sessionName(it.sessionId)) : ' · sans session') : '';
   let sub = '', right = '', quick = '';
   if (it.status === 'listed') {
-    const d = it.listedAt ? daysBetween(it.listedAt, todayISO()) : 0;
-    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${it.listedAt ? (d <= 0 ? " · aujourd'hui" : ` · ${d} j`) : ''}${sess}</span>`;
+    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
     right = money(effectivePrice(it));
     quick = `<button class="quick-act" data-action="sell" data-id="${it.id}">Vendu</button>`;
   } else if (it.status === 'sold') {
-    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${it.soldAt ? ` · ${esc(fmtShort(it.soldAt))}` : ''}${sess}</span>`;
+    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
     right = money(effectivePrice(it));
   } else {
     sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
@@ -586,7 +580,7 @@ function viewSession(id) {
       <section class="card">${hbars(groupBy(st.items, 'category'), 'category', 'amount')}</section>`;
   }
 
-  const list = [...st.items].sort((a, b) => (b.soldAt || '').localeCompare(a.soldAt || '') || b.createdAt - a.createdAt);
+  const list = [...st.items].sort((a, b) => b.createdAt - a.createdAt);
   html += `<div class="section-title"><span>Vendus (${list.length})</span></div>`;
   if (!list.length) {
     html += `<div class="card empty" style="padding:28px 20px">
@@ -599,13 +593,13 @@ function viewSession(id) {
         <span class="dot" style="background:${colorOf('category', it.categoryId)}"></span>
         <span class="grow">
           <div class="t">${esc(it.title)}</div>
-          <div class="s"><span class="pf" style="--pf:${colorOf('platform', it.platformId)}">${esc(nameOf('platform', it.platformId))}</span><span>${esc(nameOf('category', it.categoryId))}${it.soldAt ? ' · ' + esc(fmtShort(it.soldAt)) : ''}</span></div>
+          <div class="s"><span class="pf" style="--pf:${colorOf('platform', it.platformId)}">${esc(nameOf('platform', it.platformId))}</span><span>${esc(nameOf('category', it.categoryId))}</span></div>
         </span>
         <span class="r">${money(effectivePrice(it))}</span>
       </button>`).join('') + '</div>';
   }
 
-  const stock = listedInSession(s).sort((a, b) => (b.listedAt || '').localeCompare(a.listedAt || '') || b.createdAt - a.createdAt);
+  const stock = listedInSession(s).sort((a, b) => b.createdAt - a.createdAt);
   if (stock.length) {
     html += `<div class="section-title"><span>En cours (${stock.length})</span></div>
       <p class="hint">Pas encore comptés dans les ventes de la session tant qu'ils ne sont pas marqués « Vendu ».</p>
@@ -624,8 +618,7 @@ function rangeStart() {
   return null;
 }
 function soldInRange() {
-  const lim = rangeStart();
-  return state.items.filter(i => isSold(i) && (!lim || !i.soldAt || i.soldAt >= lim));
+  return state.items.filter(isSold);
 }
 
 function viewStats() {
@@ -641,21 +634,16 @@ function viewStats() {
   const listed = state.items.filter(i => i.status === 'listed');
   if (!sold.length) {
     return html + `<div class="empty"><div class="ill">${ICON.chart}</div><h3>Pas encore de ventes</h3>
-      <p>Les graphiques apparaîtront dès qu'un article sera passé en « Vendu » sur la période choisie.</p></div>`;
+      <p>Les graphiques apparaîtront dès qu'un article sera passé en « Vendu ».</p></div>`;
   }
 
-  const lim = rangeStart();
   let totalFees = 0, asso = 0;
   for (const s of state.sessions) {
-    if (!lim || s.start >= lim) {
-      const st = sessionStats(s);
-      asso += st.asso;
-      totalFees += st.fees;
-    }
+    const st = sessionStats(s);
+    asso += st.asso;
+    totalFees += st.fees;
   }
   const sum = summarize(sold, totalFees);
-  const delays = sold.filter(i => i.listedAt && i.soldAt).map(i => Math.max(0, daysBetween(i.listedAt, i.soldAt)));
-  const avgDelay = delays.length ? Math.round(delays.reduce((a, b) => a + b, 0) / delays.length) : null;
   const stockValue = listed.reduce((a, i) => a + effectivePrice(i), 0);
   const splitLabel = ui.statsSplit === 'platform' ? 'plateforme' : 'catégorie';
 
@@ -664,7 +652,6 @@ function viewStats() {
       <div class="tile"><div class="l">Ventes</div><div class="v">${moneyShort(sum.gross)}</div><div class="d">net ${moneyShort(sum.net)} après frais</div></div>
       <div class="tile accent"><div class="l">Pour l'association</div><div class="v">${moneyShort(asso)}</div><div class="d">calculé dans les sessions</div></div>
       <div class="tile"><div class="l">Articles vendus</div><div class="v">${num(sum.count)}</div><div class="d">${money(sum.gross / sum.count)} en moyenne</div></div>
-      <div class="tile"><div class="l">Délai de vente</div><div class="v">${avgDelay == null ? '—' : plural(avgDelay, 'jour')}</div><div class="d">en moyenne</div></div>
       <div class="tile"><div class="l">En cours</div><div class="v">${num(listed.length)}</div><div class="d">${money(stockValue)} en cours</div></div>
       <div class="tile"><div class="l">Frais sessions</div><div class="v">${moneyShort(sum.fees)}</div><div class="d">${sum.gross ? Math.round(sum.fees / sum.gross * 100) + ' % des ventes' : '—'}</div></div>
     </div>
@@ -696,7 +683,7 @@ function viewStats() {
         <button class="row" data-action="open-item" data-id="${it.id}">
           <span class="muted" style="width:18px;font-weight:600">${i + 1}</span>
           <span class="dot" style="background:${colorOf('category', it.categoryId)}"></span>
-          <span class="grow"><div class="t">${esc(it.title)}</div><div class="s">${esc(nameOf('platform', it.platformId))}${it.soldAt ? ' · ' + esc(fmtShort(it.soldAt)) : ''}</div></span>
+          <span class="grow"><div class="t">${esc(it.title)}</div><div class="s">${esc(nameOf('platform', it.platformId))}</div></span>
           <span class="r">${money(effectivePrice(it))}</span>
         </button>`).join('')}
     </div>`;
@@ -716,19 +703,10 @@ function chartData() {
 
   let cols = [];
   if (ui.statsGroup === 'month') {
-    const dated = sold.filter(i => i.soldAt);
-    const months = dated.map(i => i.soldAt.slice(0, 7)).sort();
-    const lim = rangeStart();
-    let cur = (lim || months[0] + '-01').slice(0, 7);
-    const end = todayISO().slice(0, 7);
-    while (cur <= end) {
-      const d = parseISO(cur + '-01');
-      cols.push({ id: cur, label: fmtDate(cur + '-01', { month: 'short' }).replace('.', ''), title: fmtDate(cur + '-01', { month: 'long', year: 'numeric' }), items: dated.filter(i => i.soldAt.startsWith(cur)) });
-      d.setMonth(d.getMonth() + 1); cur = toISO(d).slice(0, 7);
-    }
+    const cur = todayISO().slice(0, 7);
+    cols.push({ id: cur, label: fmtDate(cur + '-01', { month: 'short' }).replace('.', ''), title: fmtDate(cur + '-01', { month: 'long', year: 'numeric' }), items: sold });
   } else {
-    const lim = rangeStart();
-    cols = state.sessions.filter(s => !lim || s.start >= lim)
+    cols = state.sessions
       .sort((a, b) => a.start.localeCompare(b.start))
       .map(s => ({ id: s.id, label: s.name, title: s.name, sub: fmtRange(s.start, s.end), items: itemsInSession(s) }));
   }
@@ -750,7 +728,7 @@ function statsTable() {
   const f = ui.statsMetric === 'amount' ? money : num;
   const totals = Object.fromEntries(series.map(x => [x.key, rows.reduce((a, r) => a + r.vals[x.key], 0)]));
   return `<div class="table-wrap mt"><table class="data">
-    <thead><tr><th>${ui.statsGroup === 'month' ? 'Mois' : 'Session'}</th>${series.map(x => `<th>${esc(x.name)}</th>`).join('')}<th>Total</th></tr></thead>
+    <thead><tr><th>${ui.statsGroup === 'month' ? 'Période' : 'Session'}</th>${series.map(x => `<th>${esc(x.name)}</th>`).join('')}<th>Total</th></tr></thead>
     <tbody>${rows.map(r => `<tr><td>${esc(r.title)}</td>${series.map(x => `<td>${f(r.vals[x.key])}</td>`).join('')}<td><b>${f(r.total)}</b></td></tr>`).join('')}</tbody>
     <tfoot><tr><td>Total</td>${series.map(x => `<td>${f(totals[x.key])}</td>`).join('')}<td>${f(rows.reduce((a, r) => a + r.total, 0))}</td></tr></tfoot>
   </table></div>`;
@@ -984,15 +962,13 @@ function pillGroup(name, kind, selected) {
 }
 
 /* ---------- Article : ajout / modification ---------- */
-/* ---------- Article : ajout / modification ---------- */
 function itemSheet(id, opts = {}) {
   const it = id ? getItem(id) : null;
-  const t = todayISO();
   const last = [...state.items].sort((a, b) => b.createdAt - a.createdAt)[0];
   const v = it || Object.assign({
-    title: '', details: '', listPrice: '', listedAt: t, status: 'listed',
+    title: '', details: '', listPrice: '', listedAt: '', status: 'listed',
     platformId: last?.platformId || state.platforms[0]?.id, categoryId: last?.categoryId || state.categories[0]?.id,
-    sessionId: defaultSessionId(), salePrice: '', soldAt: t, notes: '',
+    sessionId: defaultSessionId(), salePrice: '', soldAt: null, notes: '',
   }, opts.prefill || {});
   const soldMode = isSold(v);
   const currentPrice = soldMode ? (v.salePrice !== '' && v.salePrice != null ? v.salePrice : v.listPrice) : v.listPrice;
@@ -1057,8 +1033,7 @@ function itemSheet(id, opts = {}) {
       const categoryId = f.category.value || null;
 
       if (it) {
-        const wasSold = isSold(it);
-        const data = {
+        Object.assign(it, {
           title,
           platformId,
           categoryId,
@@ -1067,14 +1042,7 @@ function itemSheet(id, opts = {}) {
           listPrice: price,
           salePrice: mode === 'sold' ? price : '',
           notes,
-        };
-        if (mode === 'sold') {
-          data.soldAt = it.soldAt || t;
-        } else if (wasSold) {
-          data.soldAt = null;
-          if (!it.listedAt) data.listedAt = t;
-        }
-        Object.assign(it, data);
+        });
         save(); closeSheet(); render(); toast('Article modifié');
       } else {
         const ni = {
@@ -1087,9 +1055,9 @@ function itemSheet(id, opts = {}) {
           sessionId,
           status: mode,
           listPrice: price,
-          listedAt: mode === 'listed' ? t : '',
+          listedAt: '',
           salePrice: mode === 'sold' ? price : '',
-          soldAt: mode === 'sold' ? t : null,
+          soldAt: null,
           notes,
         };
         state.items.push(ni);
@@ -1108,6 +1076,7 @@ function itemSheet(id, opts = {}) {
     });
   });
 }
+
 /* ---------- Article : fiche détaillée ---------- */
 function itemDetail(id) {
   const it = getItem(id);
@@ -1129,13 +1098,10 @@ function itemDetail(id) {
       <p class="small muted" style="margin:3px 0 0;display:flex;align-items:center;gap:6px"><i class="dot" style="background:${colorOf('category', it.categoryId)};width:8px;height:8px"></i>${esc(nameOf('category', it.categoryId))}${it.details ? ' · ' + esc(it.details) : ''}</p>
       <div class="price-line">
         <div><span class="l">${isSold(it) ? 'Prix de vente' : 'Prix'}</span><b>${effectivePrice(it) || it.listPrice === 0 ? money(effectivePrice(it)) : '—'}</b></div>
-        ${!isSold(it) && it.listedAt ? `<div><span class="l">En cours depuis</span><b>${plural(Math.max(0, daysBetween(it.listedAt, todayISO())), 'jour')}</b></div>` : ''}
       </div>
     </section>
     <div class="list">
       <div class="row"><span class="grow muted">Session</span><span>${s ? `<a href="#session-${s.id}">${esc(s.name)}</a>` : '<span class="muted">Aucune session</span>'}</span></div>
-      ${it.listedAt ? `<div class="row"><span class="grow muted">Ajouté le</span><span>${esc(fmtDate(it.listedAt))}</span></div>` : ''}
-      ${isSold(it) && it.soldAt ? `<div class="row"><span class="grow muted">Vendu le</span><span>${esc(fmtDate(it.soldAt))}</span></div>` : ''}
     </div>
     ${isSold(it) && !s ? '<p class="hint">Cette vente n\'est rattachée à aucune session : touchez « Modifier » pour choisir une session.</p>' : ''}
     ${it.notes ? `<p class="hint">${esc(it.notes)}</p>` : ''}
@@ -1151,15 +1117,13 @@ function itemDetail(id) {
 /* ---------- Article : passer en vendu ---------- */
 function sellSheet(id) {
   const it = getItem(id);
-  const t = todayISO();
   const sid = getSession(it.sessionId) ? it.sessionId : defaultSessionId();
   openSheet(`
     <form id="f-sell" autocomplete="off">
       <div class="sheet-head"><button type="button" data-action="close-sheet">Annuler</button><h2>Article vendu</h2><button type="submit" class="strong">Valider</button></div>
       <p class="confirm-text"><b style="color:var(--text)">${esc(it.title)}</b> · ${esc(nameOf('platform', it.platformId))}</p>
-      <div class="field-group field-row">
+      <div class="field-group">
         <label class="field"><span>Prix de vente</span><div class="suffix"><input name="salePrice" inputmode="decimal" value="${esc(numInput(effectivePrice(it)))}"><em>${esc(currencySymbol())}</em></div></label>
-        <label class="field"><span>Date</span><input type="date" name="soldAt" value="${t}"></label>
       </div>
       <div class="field-group">
         <label class="field"><span>Session</span>${sessionSelect('session', sid)}</label>
@@ -1171,8 +1135,7 @@ function sellSheet(id) {
       e.preventDefault();
       const salePrice = round(parseNum(f.salePrice.value));
       if (salePrice <= 0) return toast('Indiquez le prix de vente');
-      const soldAt = f.soldAt.value || t;
-      Object.assign(it, { salePrice, soldAt, status: 'sold', sessionId: f.session.value || null });
+      Object.assign(it, { salePrice, status: 'sold', sessionId: f.session.value || null });
       save(); closeSheet(); render();
       toast(`Vendu ${money(salePrice)}${it.sessionId ? ' · ' + sessionName(it.sessionId) : ' · sans session'}`);
     });
@@ -1402,20 +1365,19 @@ function buildPdf(id) {
   if (y > 255) { doc.addPage(); y = 20; }
   doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
   doc.text('Détail des ventes', M, y);
-  const list = [...st.items].sort((a, b) => (a.soldAt || '').localeCompare(b.soldAt || '') || a.createdAt - b.createdAt);
+  const list = [...st.items].sort((a, b) => a.createdAt - b.createdAt);
   doc.autoTable(Object.assign({}, tableStyles, {
     startY: y + 3,
-    head: [['Date', 'Article', 'Plateforme', 'Catégorie', 'Prix']],
+    head: [['Article', 'Plateforme', 'Catégorie', 'Prix']],
     body: list.length ? list.map(it => [
-      it.soldAt ? fmtDate(it.soldAt, { day: '2-digit', month: '2-digit', year: '2-digit' }) : '-',
       pdfText(it.title),
       pdfText(nameOf('platform', it.platformId)),
       pdfText(nameOf('category', it.categoryId)),
       m(effectivePrice(it)),
-    ]) : [['', 'Aucune vente', '', '', '']],
-    foot: [['', `Total (${st.count})`, '', '', m(st.gross)]],
-    columnStyles: { 0: { cellWidth: 20 }, 2: { cellWidth: 28 }, 3: { cellWidth: 34 }, 4: { cellWidth: 26 } },
-    didParseCell: rightCols(4),
+    ]) : [['Aucune vente', '', '', '']],
+    foot: [[`Total (${st.count})`, '', '', m(st.gross)]],
+    columnStyles: { 1: { cellWidth: 32 }, 2: { cellWidth: 38 }, 3: { cellWidth: 28 } },
+    didParseCell: rightCols(3),
   }));
   y = doc.lastAutoTable.finalY + 10;
 
@@ -1464,9 +1426,8 @@ function buildCsv(id) {
     [q('Période'), q(fmtRange(s.start, s.end))],
     [q('Association'), q(state.settings.assoName)],
     [],
-    ['Date', 'Article', 'Plateforme', 'Catégorie', 'Note', 'Prix de vente'].map(q),
-    ...[...st.items].sort((a, b) => (a.soldAt || '').localeCompare(b.soldAt || '')).map(it => [
-      q(it.soldAt || ''),
+    ['Article', 'Plateforme', 'Catégorie', 'Note', 'Prix de vente'].map(q),
+    ...[...st.items].sort((a, b) => a.createdAt - b.createdAt).map(it => [
       q(it.title),
       q(nameOf('platform', it.platformId)),
       q(nameOf('category', it.categoryId)),
@@ -1474,10 +1435,10 @@ function buildCsv(id) {
       n(effectivePrice(it)),
     ]),
     [],
-    ['', q('Total des ventes'), '', '', '', n(st.gross)],
-    ['', q(st.feeLabel), '', '', '', n(-st.fees)],
-    ['', q('Net de la session'), '', '', '', n(st.net)],
-    ['', q(`Part association (${n(st.pct)} % ${st.base === 'net' ? 'du net' : 'des ventes'})`), '', '', '', n(st.asso)],
+    ['', q('Total des ventes'), '', '', n(st.gross)],
+    ['', q(st.feeLabel), '', '', n(-st.fees)],
+    ['', q('Net de la session'), '', '', n(st.net)],
+    ['', q(`Part association (${n(st.pct)} % ${st.base === 'net' ? 'du net' : 'des ventes'})`), '', '', n(st.asso)],
   ];
   const csv = '\ufeff' + rows.map(r => r.join(';')).join('\r\n');
   return { blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }), filename: `Ventes_${slug(s.name)}_${s.start}.csv` };
@@ -1539,7 +1500,7 @@ const actions = {
   'relist': el => { const it = getItem(el.dataset.id); it.status = 'listed'; save(); render(); toast('Article remis en cours'); },
   'duplicate-item': el => {
     const it = getItem(el.dataset.id);
-    itemSheet(null, { prefill: { title: it.title, details: it.details, platformId: it.platformId, categoryId: it.categoryId, sessionId: it.sessionId, listPrice: it.listPrice, listedAt: todayISO(), notes: it.notes } });
+    itemSheet(null, { prefill: { title: it.title, details: it.details, platformId: it.platformId, categoryId: it.categoryId, sessionId: it.sessionId, listPrice: it.listPrice, notes: it.notes } });
   },
   'delete-item': async el => {
     const it = getItem(el.dataset.id);
