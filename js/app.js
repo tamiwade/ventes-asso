@@ -1,12 +1,12 @@
 /* =========================================================
-   Ventes Asso — suivi des ventes en ligne
+   Ventes Asso — suivi des ventes
    pour le compte d'une association, avec calcul du reversement.
    Données stockées localement sur l'appareil (localStorage).
    ========================================================= */
 'use strict';
 
 const STORE_KEY = 'ventes-asso:v2';
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 
 const CURRENCIES = {
   EUR: { label: 'Euro (€)', dec: 2 },
@@ -954,7 +954,7 @@ function itemSheet(id, opts = {}) {
       </div>
       <div class="field-group">
         <label class="field"><span>Libellé de l'article</span>
-          <input name="title" required maxlength="90" value="${esc(v.title)}" placeholder="Ex. Veste en jean Levi's"></label>
+          <input name="title" required maxlength="90" value="${esc(v.title)}" placeholder="Ex. Veste en jean"></label>
         <div class="field"><span>Statut</span>
           <div class="segmented" id="mode" style="margin:6px 0 2px">
             <button type="button" aria-pressed="${!soldMode}" data-mode="listed">En cours</button>
@@ -1326,4 +1326,279 @@ function buildPdf(id) {
   if (y > 255) { doc.addPage(); y = 20; }
   doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
   doc.text('Détail des ventes', M, y);
-  const list = [...st.items].sort((a, b) => a.createdAt - b.createdAt
+  const list = [...st.items].sort((a, b) => a.createdAt - b.createdAt);
+  doc.autoTable(Object.assign({}, tableStyles, {
+    startY: y + 3,
+    head: [['Article', 'Catégorie', 'Prix']],
+    body: list.length ? list.map(it => [
+      pdfText(it.title),
+      pdfText(nameOf('category', it.categoryId)),
+      m(effectivePrice(it)),
+    ]) : [['Aucune vente', '', '']],
+    foot: [[`Total (${st.count})`, '', m(st.gross)]],
+    columnStyles: { 1: { cellWidth: 44 }, 2: { cellWidth: 28 } },
+    didParseCell: rightCols(2),
+  }));
+  y = doc.lastAutoTable.finalY + 10;
+
+  if (y > 248) { doc.addPage(); y = 20; }
+  const bx = W - M - 96;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  const line = (label, val, yy) => { doc.setTextColor(...MUTED); doc.text(pdfText(label), bx, yy); doc.setTextColor(...INK); doc.text(val, W - M, yy, { align: 'right' }); };
+  line('Total des ventes', m(st.gross), y + 5);
+  line(st.feeLabel, '- ' + m(st.fees), y + 11);
+  line('Net de la session', m(st.net), y + 17);
+  const ly = y + 23;
+  line(`Part association (${pctFmt(st.pct)} ${st.base === 'net' ? 'du net' : 'des ventes'})`, m(st.asso), ly);
+  doc.setDrawColor(...LINE); doc.setLineWidth(0.3); doc.line(bx, ly + 3, W - M, ly + 3);
+  doc.setFillColor(...ACC); doc.roundedRect(bx - 3, ly + 5, 99, 11, 2, 2, 'F');
+  doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5);
+  doc.text('Montant à reverser', bx, ly + 12.2); doc.text(m(st.asso), W - M - 2, ly + 12.2, { align: 'right' });
+  if (s.paid) {
+    doc.setTextColor(...MUTED); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    doc.text(pdfText('Reversé le ' + longDate(s.paid)), W - M, ly + 21, { align: 'right' });
+  }
+  if (s.notes) {
+    doc.setTextColor(...MUTED); doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5);
+    doc.text('Note', M, y + 5);
+    doc.setFont('helvetica', 'normal'); doc.setTextColor(...INK);
+    doc.text(doc.splitTextToSize(pdfText(s.notes), bx - M - 10), M, y + 11);
+  }
+
+  const pages = doc.getNumberOfPages();
+  for (let i = 1; i <= pages; i++) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...MUTED);
+    doc.text(pdfText(`${s.name} · ${fmtRange(s.start, s.end)}`), M, 289);
+    doc.text(`Page ${i} / ${pages}`, W - M, 289, { align: 'right' });
+  }
+  const filename = `Bilan_${slug(s.name)}_${s.start}${s.end && s.end !== s.start ? '_' + s.end : ''}.pdf`;
+  return { blob: doc.output('blob'), filename };
+}
+
+function buildCsv(id) {
+  const s = getSession(id);
+  const st = sessionStats(s);
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const n = v => String(v).replace('.', ',');
+  const rows = [
+    [q('Session'), q(s.name)],
+    [q('Période'), q(fmtRange(s.start, s.end))],
+    [q('Association'), q(state.settings.assoName)],
+    [],
+    ['Article', 'Catégorie', 'Note', 'Prix de vente'].map(q),
+    ...[...st.items].sort((a, b) => a.createdAt - b.createdAt).map(it => [
+      q(it.title),
+      q(nameOf('category', it.categoryId)),
+      q(it.notes || ''),
+      n(effectivePrice(it)),
+    ]),
+    [],
+    ['', q('Total des ventes'), '', n(st.gross)],
+    ['', q(st.feeLabel), '', n(-st.fees)],
+    ['', q('Net de la session'), '', n(st.net)],
+    ['', q(`Part association (${n(st.pct)} % ${st.base === 'net' ? 'du net' : 'des ventes'})`), '', n(st.asso)],
+  ];
+  const csv = '\ufeff' + rows.map(r => r.join(';')).join('\r\n');
+  return { blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }), filename: `Ventes_${slug(s.name)}_${s.start}.csv` };
+}
+
+/* ---------- Fichiers : partage / téléchargement ---------- */
+const IN_ARTIFACT = !!(window.claude && typeof window.claude.use === 'function');
+let downloadsCap;
+function getDownloads() {
+  if (!IN_ARTIFACT) return Promise.resolve(null);
+  if (!downloadsCap) downloadsCap = window.claude.use('downloads').catch(() => null);
+  return downloadsCap;
+}
+if (IN_ARTIFACT) getDownloads();
+
+async function downloadBlob(blob, filename) {
+  const cap = await getDownloads();
+  if (cap) {
+    try { await cap.save({ filename, data: blob }); toast('Fichier enregistré'); }
+    catch (e) { if (!e || e.code !== 'declined') toast('Téléchargement impossible ici'); }
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function shareOrDownload(blob, filename, title) {
+  if (!IN_ARTIFACT && navigator.canShare && window.File) {
+    const file = new File([blob], filename, { type: blob.type });
+    if (navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title }); return; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+  }
+  downloadBlob(blob, filename);
+}
+
+/* =========================================================
+   Actions (délégation d'événements)
+   ========================================================= */
+const actions = {
+  'new-item': () => itemSheet(),
+  'open-item': el => itemDetail(el.dataset.id),
+  'edit-item': el => itemSheet(el.dataset.id),
+  'sell': el => sellSheet(el.dataset.id),
+  'unsell': el => {
+    const it = getItem(el.dataset.id);
+    Object.assign(it, { status: 'listed', soldAt: null, salePrice: '' });
+    save(); render(); itemDetail(it.id); toast('Vente annulée · remis en cours');
+  },
+  'session-items': el => { ui.session = el.dataset.id; ui.filter = 'sold'; ui.search = ''; location.hash = ''; },
+  'session-add-item': el => {
+    itemSheet(null, { sessionQuick: true, prefill: { sessionId: el.dataset.id } });
+  },
+  'withdraw': el => { const it = getItem(el.dataset.id); it.status = 'withdrawn'; save(); render(); toast('Article retiré de la vente'); },
+  'relist': el => { const it = getItem(el.dataset.id); it.status = 'listed'; save(); render(); toast('Article remis en cours'); },
+  'duplicate-item': el => {
+    const it = getItem(el.dataset.id);
+    itemSheet(null, { prefill: { title: it.title, details: it.details, categoryId: it.categoryId, sessionId: it.sessionId, listPrice: it.listPrice, notes: it.notes } });
+  },
+  'delete-item': async el => {
+    const it = getItem(el.dataset.id);
+    const ok = await confirmSheet({ title: 'Supprimer l\'article ?', text: `« ${esc(it.title)} » sera définitivement supprimé${isSold(it) ? ' et retiré des bilans' : ''}.`, ok: 'Supprimer', danger: true });
+    if (ok) { state.items = state.items.filter(x => x.id !== it.id); save(); render(); toast('Article supprimé'); }
+  },
+  'filter': el => { ui.filter = el.dataset.val; if (route().name !== 'items') location.hash = ''; render(); },
+  'new-session': () => sessionSheet(),
+  'edit-session': el => sessionSheet(el.dataset.id),
+  'session-menu': el => sessionMenu(el.dataset.id),
+  'close-sheet': () => closeSheet(),
+  'report': el => reportSheet(el.dataset.id),
+  'toggle-paid': el => {
+    const s = getSession(el.dataset.id);
+    s.paid = s.paid ? null : todayISO();
+    save(); render(); toast(s.paid ? 'Session marquée comme reversée' : 'Reversement annulé');
+  },
+  'delete-session': async el => {
+    const s = getSession(el.dataset.id);
+    const ok = await confirmSheet({ title: 'Supprimer la session ?', text: `« ${esc(s.name)} » sera supprimée. Ses articles restent dans l'onglet Articles, en « Sans session ».`, ok: 'Supprimer', danger: true });
+    if (!ok) return;
+    state.sessions = state.sessions.filter(x => x.id !== s.id);
+    state.items.forEach(i => { if (i.sessionId === s.id) i.sessionId = null; });
+    if (ui.session === s.id) ui.session = 'all';
+    save(); location.hash = '#sessions'; toast('Session supprimée');
+  },
+  'pdf-share': el => {
+    try { const { blob, filename } = buildPdf(el.dataset.id); shareOrDownload(blob, filename, 'Bilan des ventes'); }
+    catch (e) { console.error(e); toast('Impossible de générer le PDF'); }
+  },
+  'pdf-download': el => {
+    try { const { blob, filename } = buildPdf(el.dataset.id); downloadBlob(blob, filename); }
+    catch (e) { console.error(e); toast('Impossible de générer le PDF'); }
+  },
+  'export-csv': el => { const { blob, filename } = buildCsv(el.dataset.id); shareOrDownload(blob, filename, 'Ventes'); },
+  'ui': el => { const v = el.dataset.val; ui[el.dataset.key] = v === 'true' ? true : v === 'false' ? false : v; render(); },
+  'col-tip': el => {
+    const tip = document.getElementById('tooltip');
+    if (tip && tip.dataset.idx === el.dataset.idx) hideTooltip(); else showColumnTip(+el.dataset.idx, el);
+  },
+  'add-entity': () => {
+    const e = { id: 'c' + uid(), name: 'Nouvelle catégorie', slot: freeSlot() };
+    listOf().push(e); save(); render();
+    const input = document.querySelector(`[data-entity][data-id="${e.id}"]`);
+    if (input) { input.focus(); input.select(); }
+  },
+  'delete-entity': async el => {
+    const e = getEntity('category', el.dataset.id);
+    const n = state.items.filter(i => i.categoryId === e.id).length;
+    const ok = await confirmSheet({ title: `Supprimer « ${esc(e.name)} » ?`, text: n ? `${plural(n, 'article')} ${n > 1 ? 'passeront' : 'passera'} en « Sans catégorie ».` : 'Aucun article n\'est concerné.', ok: 'Supprimer', danger: true });
+    if (!ok) return;
+    state.categories = state.categories.filter(x => x.id !== e.id);
+    state.items.forEach(i => { if (i.categoryId === e.id) i.categoryId = null; });
+    save(); render();
+  },
+  'export-backup': () => {
+    const blob = new Blob([JSON.stringify(Object.assign({ app: 'ventes-asso', exportedAt: new Date().toISOString() }, state), null, 2)], { type: 'application/json' });
+    shareOrDownload(blob, `ventes-asso-sauvegarde-${todayISO()}.json`, 'Sauvegarde Ventes Asso');
+  },
+  'import-backup': () => document.getElementById('import-file').click(),
+  'reset-all': async () => {
+    const ok = await confirmSheet({ title: 'Tout effacer ?', text: 'Tous les articles, sessions et catégories seront supprimés de cet appareil. Pensez à exporter une sauvegarde avant.', ok: 'Tout effacer', danger: true });
+    if (!ok) return;
+    state = defaultState(); save(); render(); toast('Données effacées');
+  },
+};
+
+const KEEP_SHEET = ['close-sheet', 'pdf-share', 'pdf-download', 'export-csv'];
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-action]');
+  if (el) {
+    const fn = actions[el.dataset.action];
+    if (fn) {
+      if (el.tagName !== 'A') e.preventDefault();
+      if (el.closest('.sheet') && !KEEP_SHEET.includes(el.dataset.action)) closeSheet(true);
+      fn(el);
+      return;
+    }
+  }
+  const link = e.target.closest('.sheet a[href^="#"]');
+  if (link) closeSheet(true);
+  if (!e.target.closest('.chart')) hideTooltip();
+});
+
+document.addEventListener('input', e => {
+  if (e.target.id === 'search') { ui.search = e.target.value; const l = document.getElementById('item-list'); if (l) l.innerHTML = itemListHtml(); }
+});
+
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'session-filter') { ui.session = t.value; render(); return; }
+  if (t.dataset.setting) {
+    const k = t.dataset.setting;
+    let v = t.value.trim();
+    if (k === 'defaultPercent') { v = Math.min(100, Math.max(0, parseNum(v))); t.value = numInput(v); }
+    state.settings[k] = v; save();
+    if (k === 'currency') render();
+    toast('Réglage enregistré');
+  } else if (t.dataset.entity) {
+    const ent = getEntity(t.dataset.entity, t.dataset.id);
+    const name = t.value.trim();
+    if (ent && name) { ent.name = name; save(); } else if (ent) t.value = ent.name;
+  } else if (t.id === 'import-file' && t.files[0]) {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const data = JSON.parse(reader.result);
+        if (!Array.isArray(data.items) || !Array.isArray(data.sessions)) throw new Error('format');
+        const ok = await confirmSheet({ title: 'Restaurer la sauvegarde ?', text: `${plural(data.items.length, 'article')} et ${plural(data.sessions.length, 'session')} remplaceront les données actuelles.`, ok: 'Restaurer' });
+        if (ok) { state = normalize(data); save(); render(); toast('Sauvegarde restaurée'); }
+      } catch (err) { toast('Fichier de sauvegarde invalide'); }
+      t.value = '';
+    };
+    reader.readAsText(t.files[0]);
+  }
+});
+
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+
+/* ---------- Toast ---------- */
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+/* ---------- Démarrage ---------- */
+window.addEventListener('hashchange', () => { closeSheet(true); render(); window.scrollTo(0, 0); });
+let resizeTimer;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (route().name === 'stats') drawStatsChart(); }, 150); });
+
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); } catch (e) { /* */ }
+try {
+  if (!IN_ARTIFACT && 'serviceWorker' in navigator && location.protocol !== 'file:') {
+    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => { }));
+  }
+} catch (e) { /* service worker indisponible */ }
+
+render();
