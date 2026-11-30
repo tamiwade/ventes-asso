@@ -984,9 +984,9 @@ function pillGroup(name, kind, selected) {
 }
 
 /* ---------- Article : ajout / modification ---------- */
+/* ---------- Article : ajout / modification ---------- */
 function itemSheet(id, opts = {}) {
   const it = id ? getItem(id) : null;
-  const quickSession = !!opts.sessionQuick && !it;
   const t = todayISO();
   const last = [...state.items].sort((a, b) => b.createdAt - a.createdAt)[0];
   const v = it || Object.assign({
@@ -997,91 +997,6 @@ function itemSheet(id, opts = {}) {
   const soldMode = isSold(v);
   const currentPrice = soldMode ? (v.salePrice !== '' && v.salePrice != null ? v.salePrice : v.listPrice) : v.listPrice;
 
-  if (quickSession) {
-    openSheet(`
-      <form id="f-item" autocomplete="off">
-        <div class="sheet-head">
-          <button type="button" data-action="close-sheet">Annuler</button>
-          <h2>Nouvel article</h2>
-          <button type="submit" class="strong">Ajouter</button>
-        </div>
-        <div class="field-group">
-          <label class="field"><span>Libellé de l'article</span>
-            <input name="title" required maxlength="90" value="${esc(v.title)}" placeholder="Ex. Veste en jean Levi's"></label>
-          <div class="field"><span>Statut</span>
-            <div class="segmented" id="mode" style="margin:6px 0 2px">
-              <button type="button" aria-pressed="${!soldMode}" data-mode="listed">En cours</button>
-              <button type="button" aria-pressed="${soldMode}" data-mode="sold">Vendu</button>
-            </div>
-          </div>
-          <label class="field"><span>Prix de vente</span>
-            <div class="suffix"><input name="price" inputmode="decimal" required value="${esc(numInput(currentPrice))}" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
-        </div>
-        <div class="field-group">
-          <label class="field"><span>Catégorie</span>
-            <select name="category">${state.categories.map(c => `<option value="${c.id}" ${c.id === v.categoryId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-            <option value="" ${!v.categoryId ? 'selected' : ''}>Sans catégorie</option></select></label>
-        </div>
-        <div class="field-group"><div class="field"><span>Plateforme</span>${pillGroup('platform', 'platform', v.platformId)}</div></div>
-        <div class="field-group">
-          <label class="field"><span>Session</span>${sessionSelect('session', v.sessionId)}</label>
-        </div>
-        <div class="field-group">
-          <label class="field"><span>Note (facultatif)</span><textarea name="notes" maxlength="400" placeholder="Précision ou remarque…">${esc(v.notes || '')}</textarea></label>
-        </div>
-        <div class="btn-stack">
-          <button type="submit" class="btn primary" data-next="0">Ajouter l'article</button>
-          <button type="submit" class="btn tinted" data-next="1">${ICON.plus} Ajouter et saisir le suivant</button>
-        </div>
-      </form>`, sheet => {
-      const f = sheet.querySelector('#f-item');
-      let mode = soldMode ? 'sold' : 'listed';
-      let next = false;
-      if (!opts.prefill) setTimeout(() => f.title.focus(), 300);
-      sheet.querySelectorAll('#mode [data-mode]').forEach(b => b.addEventListener('click', () => {
-        mode = b.dataset.mode;
-        sheet.querySelectorAll('#mode [data-mode]').forEach(x => x.setAttribute('aria-pressed', x === b));
-      }));
-      sheet.querySelectorAll('[data-next]').forEach(b => b.addEventListener('click', () => { next = b.dataset.next === '1'; }));
-
-      f.addEventListener('submit', e => {
-        e.preventDefault();
-        const title = f.title.value.trim();
-        if (!title) return toast('Indiquez le libellé de l\'article');
-        const rawPrice = f.price.value.trim();
-        if (rawPrice === '') return toast('Indiquez le prix de vente');
-        const price = round(parseNum(rawPrice));
-        if (mode === 'sold' && price <= 0) return toast('Indiquez un prix de vente supérieur à 0');
-        const platformId = (f.querySelector('input[name=platform]:checked') || {}).value || null;
-        const sessionId = f.session.value || null;
-        const ni = {
-          id: uid(),
-          createdAt: Date.now(),
-          title,
-          details: '',
-          platformId,
-          categoryId: f.category.value || null,
-          sessionId,
-          status: mode,
-          listPrice: price,
-          listedAt: mode === 'listed' ? t : '',
-          salePrice: mode === 'sold' ? price : '',
-          soldAt: mode === 'sold' ? t : null,
-          notes: f.notes.value.trim(),
-        };
-        state.items.push(ni);
-        save(); render();
-        toast((mode === 'sold' ? 'Vente ajoutée' : 'Article en cours') + (sessionId ? ' · ' + sessionName(sessionId) : ''));
-        if (next) {
-          itemSheet(null, { sessionQuick: true, prefill: { platformId, categoryId: ni.categoryId, sessionId, status: mode } });
-        } else {
-          closeSheet();
-        }
-      });
-    });
-    return;
-  }
-
   openSheet(`
     <form id="f-item" autocomplete="off">
       <div class="sheet-head">
@@ -1089,39 +1004,29 @@ function itemSheet(id, opts = {}) {
         <h2>${it ? 'Modifier l\'article' : 'Nouvel article'}</h2>
         <button type="submit" class="strong">${it ? 'Enregistrer' : 'Ajouter'}</button>
       </div>
-      ${!it ? `<div class="segmented" id="mode">
-        <button type="button" aria-pressed="${!soldMode}" data-mode="listed">En cours</button>
-        <button type="button" aria-pressed="${soldMode}" data-mode="sold">Vendu</button>
-      </div>` : ''}
       <div class="field-group">
-        <label class="field"><span>Libellé</span>
+        <label class="field"><span>Libellé de l'article</span>
           <input name="title" required maxlength="90" value="${esc(v.title)}" placeholder="Ex. Veste en jean Levi's"></label>
-        <label class="field"><span>Détails (facultatif)</span>
-          <input name="details" maxlength="90" value="${esc(v.details || '')}" placeholder="Taille, marque, état…"></label>
+        <div class="field"><span>Statut</span>
+          <div class="segmented" id="mode" style="margin:6px 0 2px">
+            <button type="button" aria-pressed="${!soldMode}" data-mode="listed">En cours</button>
+            <button type="button" aria-pressed="${soldMode}" data-mode="sold">Vendu</button>
+          </div>
+        </div>
+        <label class="field"><span>Prix de vente</span>
+          <div class="suffix"><input name="price" inputmode="decimal" required value="${esc(numInput(currentPrice))}" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
       </div>
-      <div class="field-group">
-        <label class="field"><span>Session</span>${sessionSelect('session', v.sessionId)}</label>
-      </div>
-      <div class="field-group"><div class="field"><span>Plateforme</span>${pillGroup('platform', 'platform', v.platformId)}</div></div>
       <div class="field-group">
         <label class="field"><span>Catégorie</span>
           <select name="category">${state.categories.map(c => `<option value="${c.id}" ${c.id === v.categoryId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
           <option value="" ${!v.categoryId ? 'selected' : ''}>Sans catégorie</option></select></label>
       </div>
-      <div class="field-group field-row">
-        <label class="field"><span>Prix affiché</span>
-          <div class="suffix"><input name="listPrice" inputmode="decimal" value="${esc(numInput(v.listPrice))}" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
-        <label class="field"><span>Mis en ligne le</span><input type="date" name="listedAt" value="${esc(v.listedAt || '')}"></label>
-      </div>
-      <div id="sold-fields" ${soldMode ? '' : 'hidden'}>
-        <div class="field-group field-row">
-          <label class="field"><span>Vendu à</span>
-            <div class="suffix"><input name="salePrice" inputmode="decimal" value="${esc(numInput(v.salePrice))}" placeholder="0"><em>${esc(currencySymbol())}</em></div></label>
-          <label class="field"><span>Vendu le</span><input type="date" name="soldAt" value="${esc(v.soldAt || t)}"></label>
-        </div>
+      <div class="field-group"><div class="field"><span>Plateforme</span>${pillGroup('platform', 'platform', v.platformId)}</div></div>
+      <div class="field-group">
+        <label class="field"><span>Session</span>${sessionSelect('session', v.sessionId)}</label>
       </div>
       <div class="field-group">
-        <label class="field"><span>Note (facultatif)</span><textarea name="notes" maxlength="400" placeholder="Lien de l'annonce, acheteur…">${esc(v.notes || '')}</textarea></label>
+        <label class="field"><span>Note (facultatif)</span><textarea name="notes" maxlength="400" placeholder="Précision ou remarque…">${esc(v.notes || '')}</textarea></label>
       </div>
       <div class="btn-stack">
         <button type="submit" class="btn primary" data-next="0">${it ? 'Enregistrer' : 'Ajouter l\'article'}</button>
@@ -1135,8 +1040,6 @@ function itemSheet(id, opts = {}) {
     sheet.querySelectorAll('#mode [data-mode]').forEach(b => b.addEventListener('click', () => {
       mode = b.dataset.mode;
       sheet.querySelectorAll('#mode [data-mode]').forEach(x => x.setAttribute('aria-pressed', x === b));
-      sheet.querySelector('#sold-fields').hidden = mode !== 'sold';
-      if (mode === 'sold' && !f.salePrice.value) f.salePrice.value = f.listPrice.value;
     }));
     sheet.querySelectorAll('[data-next]').forEach(b => b.addEventListener('click', () => { next = b.dataset.next === '1'; }));
 
@@ -1144,40 +1047,67 @@ function itemSheet(id, opts = {}) {
       e.preventDefault();
       const title = f.title.value.trim();
       if (!title) return toast('Indiquez le libellé de l\'article');
+      const rawPrice = f.price.value.trim();
+      if (rawPrice === '') return toast('Indiquez le prix de vente');
+      const price = round(parseNum(rawPrice));
+      if (mode === 'sold' && price <= 0) return toast('Indiquez un prix de vente supérieur à 0');
       const platformId = (f.querySelector('input[name=platform]:checked') || {}).value || null;
-      const data = {
-        title, details: f.details.value.trim(), platformId, categoryId: f.category.value || null, sessionId: f.session.value || null,
-        listPrice: f.listPrice.value.trim() === '' ? '' : round(parseNum(f.listPrice.value)),
-        listedAt: f.listedAt.value || '', notes: f.notes.value.trim(),
-      };
-      const sold = it ? isSold(it) : mode === 'sold';
-      if (sold) {
-        const salePrice = round(parseNum(f.salePrice.value));
-        if (salePrice <= 0) return toast('Indiquez le prix de vente');
-        const soldAt = f.soldAt.value || t;
-        if (data.listedAt && soldAt < data.listedAt) return toast('La date de vente est avant la mise en ligne');
-        Object.assign(data, { salePrice, soldAt, status: 'sold' });
-      } else if (!it) {
-        data.status = 'listed';
-        if (data.listPrice === '') return toast('Indiquez le prix affiché');
-      }
+      const sessionId = f.session.value || null;
+      const notes = f.notes.value.trim();
+      const categoryId = f.category.value || null;
+
       if (it) {
+        const wasSold = isSold(it);
+        const data = {
+          title,
+          platformId,
+          categoryId,
+          sessionId,
+          status: mode,
+          listPrice: price,
+          salePrice: mode === 'sold' ? price : '',
+          notes,
+        };
+        if (mode === 'sold') {
+          data.soldAt = it.soldAt || t;
+        } else if (wasSold) {
+          data.soldAt = null;
+          if (!it.listedAt) data.listedAt = t;
+        }
         Object.assign(it, data);
         save(); closeSheet(); render(); toast('Article modifié');
       } else {
-        const ni = Object.assign({ id: uid(), createdAt: Date.now() }, data);
+        const ni = {
+          id: uid(),
+          createdAt: Date.now(),
+          title,
+          details: '',
+          platformId,
+          categoryId,
+          sessionId,
+          status: mode,
+          listPrice: price,
+          listedAt: mode === 'listed' ? t : '',
+          salePrice: mode === 'sold' ? price : '',
+          soldAt: mode === 'sold' ? t : null,
+          notes,
+        };
         state.items.push(ni);
-        ui.filter = ni.status; ui.search = '';
-        if (ui.session !== 'all' && ui.session !== (ni.sessionId || 'none')) ui.session = 'all';
+        if (!opts.sessionQuick) {
+          ui.filter = ni.status; ui.search = '';
+          if (ui.session !== 'all' && ui.session !== (ni.sessionId || 'none')) ui.session = 'all';
+        }
         save(); render();
-        toast((sold ? 'Vente ajoutée' : 'Article en cours') + (ni.sessionId ? ' · ' + sessionName(ni.sessionId) : ''));
-        if (next) itemSheet(null, { prefill: { platformId, categoryId: data.categoryId, sessionId: data.sessionId, listedAt: data.listedAt, ...(sold ? { status: 'sold', soldAt: data.soldAt } : {}) } });
-        else closeSheet();
+        toast((mode === 'sold' ? 'Vente ajoutée' : 'Article en cours') + (sessionId ? ' · ' + sessionName(sessionId) : ''));
+        if (next) {
+          itemSheet(null, { sessionQuick: !!opts.sessionQuick, prefill: { platformId, categoryId, sessionId, status: mode } });
+        } else {
+          closeSheet();
+        }
       }
     });
   });
 }
-
 /* ---------- Article : fiche détaillée ---------- */
 function itemDetail(id) {
   const it = getItem(id);
