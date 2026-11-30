@@ -1,12 +1,12 @@
 /* =========================================================
-   Ventes Asso — suivi des ventes en ligne (Vinted, Leboncoin…)
+   Ventes Asso — suivi des ventes en ligne
    pour le compte d'une association, avec calcul du reversement.
    Données stockées localement sur l'appareil (localStorage).
    ========================================================= */
 'use strict';
 
 const STORE_KEY = 'ventes-asso:v2';
-const APP_VERSION = '2.2.2';
+const APP_VERSION = '2.3.0';
 
 const CURRENCIES = {
   EUR: { label: 'Euro (€)', dec: 2 },
@@ -19,7 +19,6 @@ const CURRENCIES = {
 };
 
 const DEFAULT_CATEGORIES = ['Vêtements', 'Chaussures', 'Sacs & accessoires', 'Maison & déco', 'Enfants & jouets', 'Livres & multimédia', 'Divers'];
-const DEFAULT_PLATFORMS = [['Vinted', 2], ['Leboncoin', 1], ['Autre', 6]];
 const MAX_SLOTS = 8;
 
 const STATUS = {
@@ -70,7 +69,6 @@ function defaultState() {
     version: 2,
     settings: { assoName: '', sellerName: '', defaultPercent: 10, defaultBase: 'gross', currency: 'EUR' },
     categories: DEFAULT_CATEGORIES.map((name, i) => ({ id: 'c' + uid() + i, name, slot: i })),
-    platforms: DEFAULT_PLATFORMS.map(([name, slot], i) => ({ id: 'p' + uid() + i, name, slot })),
     items: [],
     sessions: [],
   };
@@ -90,7 +88,6 @@ function normalize(data) {
     version: 2,
     settings: Object.assign({}, base.settings, data.settings || {}),
     categories: Array.isArray(data.categories) ? data.categories : base.categories,
-    platforms: Array.isArray(data.platforms) ? data.platforms : base.platforms,
     items: Array.isArray(data.items) ? data.items : [],
     sessions: Array.isArray(data.sessions) ? data.sessions : [],
   });
@@ -129,8 +126,8 @@ function save() {
 /* ---------- Accès ---------- */
 const getItem = id => state.items.find(i => i.id === id);
 const getSession = id => state.sessions.find(s => s.id === id);
-const listOf = kind => kind === 'platform' ? state.platforms : state.categories;
-const getEntity = (kind, id) => listOf(kind).find(e => e.id === id);
+const listOf = () => state.categories;
+const getEntity = (kind, id) => listOf().find(e => e.id === id);
 
 function colorOf(kind, id) {
   const e = getEntity(kind, id);
@@ -139,10 +136,10 @@ function colorOf(kind, id) {
 }
 function nameOf(kind, id) {
   const e = getEntity(kind, id);
-  return e ? e.name : (kind === 'platform' ? 'Plateforme non précisée' : 'Sans catégorie');
+  return e ? e.name : 'Sans catégorie';
 }
-function freeSlot(kind) {
-  const used = new Set(listOf(kind).map(c => c.slot));
+function freeSlot() {
+  const used = new Set(listOf().map(c => c.slot));
   for (let i = 0; i < MAX_SLOTS; i++) if (!used.has(i)) return i;
   return -1;
 }
@@ -331,7 +328,7 @@ function viewItems() {
         <h1>Articles</h1>
         <button class="icon-btn filled" data-action="new-item" aria-label="Ajouter un article">${ICON.plus}</button>
       </div>
-      <p class="sub">${state.settings.assoName ? 'Ventes en ligne pour ' + esc(state.settings.assoName) : 'Stock en ligne et ventes'}</p>
+      <p class="sub">${state.settings.assoName ? 'Ventes pour ' + esc(state.settings.assoName) : 'Articles et ventes'}</p>
     </header>`;
 
   if (!state.items.length) {
@@ -339,7 +336,7 @@ function viewItems() {
       <div class="empty">
         <div class="ill">${ICON.tag}</div>
         <h3>Ajoutez votre premier article</h3>
-        <p>Enregistrez chaque article dès sa mise en ligne sur Vinted, Leboncoin… puis marquez-le vendu.${state.sessions.length ? '' : ' Créez aussi une session dans l\'onglet Sessions pour regrouper les ventes à reverser.'}</p>
+        <p>Enregistrez chaque article puis marquez-le vendu.${state.sessions.length ? '' : ' Créez aussi une session dans l\'onglet Sessions pour regrouper les ventes à reverser.'}</p>
         <button class="btn primary" data-action="new-item">${ICON.plus} Ajouter un article</button>
       </div>
       ${!state.settings.assoName ? '<p class="hint center">Astuce : indiquez le nom de l\'association dans <a href="#reglages">Réglages</a>, il apparaîtra sur les bilans.</p>' : ''}`;
@@ -384,7 +381,7 @@ function viewItems() {
 function itemListHtml() {
   const q = ui.search.trim().toLowerCase();
   let list = scopedItems().filter(i => i.status === ui.filter);
-  if (q) list = list.filter(i => (i.title + ' ' + (i.details || '') + ' ' + (i.notes || '') + ' ' + nameOf('category', i.categoryId) + ' ' + nameOf('platform', i.platformId)).toLowerCase().includes(q));
+  if (q) list = list.filter(i => (i.title + ' ' + (i.details || '') + ' ' + (i.notes || '') + ' ' + nameOf('category', i.categoryId)).toLowerCase().includes(q));
   const sorters = {
     listed: (a, b) => b.createdAt - a.createdAt,
     sold: (a, b) => b.createdAt - a.createdAt,
@@ -394,7 +391,7 @@ function itemListHtml() {
 
   if (!list.length) {
     const msg = q ? 'Aucun article ne correspond à la recherche.' : {
-      listed: 'Aucun article en cours' + (ui.session !== 'all' ? ' dans cette sélection' : '') + '. Ajoutez vos annonces avec le bouton +.',
+      listed: 'Aucun article en cours' + (ui.session !== 'all' ? ' dans cette sélection' : '') + '. Ajoutez vos articles avec le bouton +.',
       sold: 'Aucune vente' + (ui.session !== 'all' ? ' dans cette sélection' : '') + ' pour l\'instant.',
       withdrawn: 'Aucun article retiré.',
     }[ui.filter];
@@ -405,18 +402,17 @@ function itemListHtml() {
 }
 
 function itemRow(it, hideSession = false) {
-  const pf = `<span class="pf" style="--pf:${colorOf('platform', it.platformId)}">${esc(nameOf('platform', it.platformId))}</span>`;
   const sess = ui.session === 'all' && !hideSession ? (getSession(it.sessionId) ? ' · ' + esc(sessionName(it.sessionId)) : ' · sans session') : '';
   let sub = '', right = '', quick = '';
   if (it.status === 'listed') {
-    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
+    sub = `<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
     right = money(effectivePrice(it));
     quick = `<button class="quick-act" data-action="sell" data-id="${it.id}">Vendu</button>`;
   } else if (it.status === 'sold') {
-    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
+    sub = `<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
     right = money(effectivePrice(it));
   } else {
-    sub = `${pf}<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
+    sub = `<span>${esc(nameOf('category', it.categoryId))}${sess}</span>`;
     right = `<span class="muted">${money(effectivePrice(it))}</span>`;
   }
   return `<div class="row item-row">
@@ -495,7 +491,7 @@ function viewSessions() {
 function groupBy(items, kind, metric = 'amount') {
   const map = new Map();
   for (const it of items) {
-    const raw = kind === 'platform' ? it.platformId : it.categoryId;
+    const raw = it.categoryId;
     const key = getEntity(kind, raw) ? raw : null;
     const price = effectivePrice(it);
     const e = map.get(key) || { amount: 0, count: 0, net: 0 };
@@ -574,9 +570,7 @@ function viewSession(id) {
     <button class="btn" data-action="session-items" data-id="${id}">${ICON.tag} Voir les articles de la session (${num(st.count + st.listedCount)})</button>`;
 
   if (st.count) {
-    html += `<div class="section-title"><span>Par plateforme</span></div>
-      <section class="card">${hbars(groupBy(st.items, 'platform'), 'platform', 'amount')}</section>
-      <div class="section-title"><span>Par catégorie</span></div>
+    html += `<div class="section-title"><span>Par catégorie</span></div>
       <section class="card">${hbars(groupBy(st.items, 'category'), 'category', 'amount')}</section>`;
   }
 
@@ -593,7 +587,7 @@ function viewSession(id) {
         <span class="dot" style="background:${colorOf('category', it.categoryId)}"></span>
         <span class="grow">
           <div class="t">${esc(it.title)}</div>
-          <div class="s"><span class="pf" style="--pf:${colorOf('platform', it.platformId)}">${esc(nameOf('platform', it.platformId))}</span><span>${esc(nameOf('category', it.categoryId))}</span></div>
+          <div class="s"><span>${esc(nameOf('category', it.categoryId))}</span></div>
         </span>
         <span class="r">${money(effectivePrice(it))}</span>
       </button>`).join('') + '</div>';
@@ -611,12 +605,6 @@ function viewSession(id) {
 /* =========================================================
    Vue : statistiques
    ========================================================= */
-function rangeStart() {
-  const t = todayISO();
-  if (ui.statsRange === 'year') return t.slice(0, 4) + '-01-01';
-  if (ui.statsRange === '12m') { const d = parseISO(t); d.setMonth(d.getMonth() - 11, 1); return toISO(d); }
-  return null;
-}
 function soldInRange() {
   return state.items.filter(isSold);
 }
@@ -625,7 +613,7 @@ function viewStats() {
   const seg = (key, val, label) => `<button aria-pressed="${ui[key] === val}" data-action="ui" data-key="${key}" data-val="${val}">${label}</button>`;
   let html = `
     <header class="large-title"><h1>Statistiques</h1>
-      <p class="sub">Évolution des ventes par catégorie et par plateforme</p></header>
+      <p class="sub">Évolution des ventes par catégorie</p></header>
     <div class="segmented">
       ${seg('statsRange', 'all', 'Tout')}${seg('statsRange', '12m', '12 mois')}${seg('statsRange', 'year', 'Cette année')}
     </div>`;
@@ -645,7 +633,6 @@ function viewStats() {
   }
   const sum = summarize(sold, totalFees);
   const stockValue = listed.reduce((a, i) => a + effectivePrice(i), 0);
-  const splitLabel = ui.statsSplit === 'platform' ? 'plateforme' : 'catégorie';
 
   html += `
     <div class="tiles">
@@ -658,21 +645,17 @@ function viewStats() {
 
     <section class="card">
       <p class="card-title">Évolution des ventes</p>
-      <p class="card-sub">${ui.statsMetric === 'amount' ? 'Montant des ventes' : 'Nombre d\'articles vendus'} par ${splitLabel}, ${ui.statsGroup === 'month' ? 'mois par mois' : 'session par session'}</p>
+      <p class="card-sub">${ui.statsMetric === 'amount' ? 'Montant des ventes' : 'Nombre d\'articles vendus'} par catégorie, ${ui.statsGroup === 'month' ? 'mois par mois' : 'session par session'}</p>
       <div class="seg-line">
-        <div class="segmented small wide">${seg('statsSplit', 'category', 'Par catégorie')}${seg('statsSplit', 'platform', 'Par plateforme')}</div>
         <div class="segmented small">${seg('statsGroup', 'month', 'Mois')}${seg('statsGroup', 'session', 'Sessions')}</div>
         <div class="segmented small">${seg('statsMetric', 'amount', 'Montant')}${seg('statsMetric', 'count', 'Quantité')}</div>
       </div>
       <div id="chart-legend" class="legend"></div>
-      <div id="chart-main" class="chart" role="img" aria-label="Évolution des ventes par ${splitLabel}"></div>
+      <div id="chart-main" class="chart" role="img" aria-label="Évolution des ventes par catégorie"></div>
       <div id="chart-note" class="chart-note"></div>
       <button class="link-btn mt" data-action="ui" data-key="statsTable" data-val="${!ui.statsTable}">${ui.statsTable ? 'Masquer le tableau' : 'Voir les chiffres en tableau'}</button>
       ${ui.statsTable ? statsTable() : ''}
     </section>
-
-    <div class="section-title"><span>Par plateforme</span></div>
-    <section class="card">${hbars(groupBy(sold, 'platform', ui.statsMetric), 'platform', ui.statsMetric)}</section>
 
     <div class="section-title"><span>Par catégorie</span></div>
     <section class="card">${hbars(groupBy(sold, 'category', ui.statsMetric), 'category', ui.statsMetric)}</section>
@@ -683,7 +666,7 @@ function viewStats() {
         <button class="row" data-action="open-item" data-id="${it.id}">
           <span class="muted" style="width:18px;font-weight:600">${i + 1}</span>
           <span class="dot" style="background:${colorOf('category', it.categoryId)}"></span>
-          <span class="grow"><div class="t">${esc(it.title)}</div><div class="s">${esc(nameOf('platform', it.platformId))}</div></span>
+          <span class="grow"><div class="t">${esc(it.title)}</div><div class="s">${esc(nameOf('category', it.categoryId))}</div></span>
           <span class="r">${money(effectivePrice(it))}</span>
         </button>`).join('')}
     </div>`;
@@ -691,10 +674,10 @@ function viewStats() {
 }
 
 function chartData() {
-  const kind = ui.statsSplit;
+  const kind = 'category';
   const sold = soldInRange();
-  const present = new Set(sold.map(i => { const raw = kind === 'platform' ? i.platformId : i.categoryId; return getEntity(kind, raw) ? raw : null; }));
-  const series = listOf(kind)
+  const present = new Set(sold.map(i => { const raw = i.categoryId; return getEntity(kind, raw) ? raw : null; }));
+  const series = listOf()
     .filter(e => present.has(e.id) && e.slot >= 0 && e.slot < MAX_SLOTS)
     .sort((a, b) => a.slot - b.slot)
     .map(e => ({ key: e.id, name: e.name, color: `var(--series-${e.slot + 1})` }));
@@ -713,7 +696,7 @@ function chartData() {
   const rows = cols.map(c => {
     const vals = Object.fromEntries(series.map(x => [x.key, 0]));
     for (const it of c.items) {
-      const raw = kind === 'platform' ? it.platformId : it.categoryId;
+      const raw = it.categoryId;
       const k = keys.has(raw) ? raw : '__other';
       vals[k] += ui.statsMetric === 'amount' ? effectivePrice(it) : 1;
     }
@@ -850,16 +833,15 @@ function hideTooltip() {
 /* =========================================================
    Vue : réglages
    ========================================================= */
-function entityList(kind) {
-  const label = kind === 'platform' ? 'plateforme' : 'catégorie';
+function categoryList() {
   return `<div class="list">
-    ${listOf(kind).map(c => `
+    ${listOf().map(c => `
       <div class="row">
-        <span class="dot" style="background:${colorOf(kind, c.id)}"></span>
-        <input class="cat-input" type="text" value="${esc(c.name)}" data-entity="${kind}" data-id="${c.id}" aria-label="Nom de la ${label}">
-        <button class="del" data-action="delete-entity" data-kind="${kind}" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}">${ICON.trash}</button>
+        <span class="dot" style="background:${colorOf('category', c.id)}"></span>
+        <input class="cat-input" type="text" value="${esc(c.name)}" data-entity="category" data-id="${c.id}" aria-label="Nom de la catégorie">
+        <button class="del" data-action="delete-entity" data-id="${c.id}" aria-label="Supprimer ${esc(c.name)}">${ICON.trash}</button>
       </div>`).join('')}
-    <button class="row action" data-action="add-entity" data-kind="${kind}">${ICON.plus.replace('<svg', '<svg class="chev" style="stroke:currentColor"')} Ajouter une ${label}</button>
+    <button class="row action" data-action="add-entity">${ICON.plus.replace('<svg', '<svg class="chev" style="stroke:currentColor"')} Ajouter une catégorie</button>
   </div>`;
 }
 
@@ -885,12 +867,9 @@ function viewSettings() {
     </div>
     <p class="hint">Le pourcentage et sa base sont proposés à chaque nouvelle session, et restent modifiables session par session. Le nom de l'association et du vendeur figurent sur les bilans PDF.</p>
 
-    <div class="section-title"><span>Plateformes</span></div>
-    ${entityList('platform')}
-
     <div class="section-title"><span>Catégories</span></div>
-    ${entityList('category')}
-    <p class="hint">Chaque plateforme et catégorie garde sa couleur dans les graphiques. Au-delà de 8, les suivantes sont regroupées dans « Autres ».</p>
+    ${categoryList()}
+    <p class="hint">Chaque catégorie garde sa couleur dans les graphiques. Au-delà de 8, les suivantes sont regroupées dans « Autres ».</p>
 
     <div class="section-title"><span>Sauvegarde</span></div>
     <div class="list">
@@ -954,20 +933,13 @@ function confirmSheet({ title, text, ok = 'Confirmer', danger = false }) {
   });
 }
 
-function pillGroup(name, kind, selected) {
-  return `<div class="pills" role="radiogroup">${listOf(kind).map(e => `
-    <label class="pill"><input type="radio" name="${name}" value="${e.id}" ${e.id === selected ? 'checked' : ''}>
-      <span><i class="dot" style="background:${colorOf(kind, e.id)}"></i>${esc(e.name)}</span></label>`).join('')}
-  </div>`;
-}
-
 /* ---------- Article : ajout / modification ---------- */
 function itemSheet(id, opts = {}) {
   const it = id ? getItem(id) : null;
   const last = [...state.items].sort((a, b) => b.createdAt - a.createdAt)[0];
   const v = it || Object.assign({
     title: '', details: '', listPrice: '', listedAt: '', status: 'listed',
-    platformId: last?.platformId || state.platforms[0]?.id, categoryId: last?.categoryId || state.categories[0]?.id,
+    categoryId: last?.categoryId || state.categories[0]?.id,
     sessionId: defaultSessionId(), salePrice: '', soldAt: null, notes: '',
   }, opts.prefill || {});
   const soldMode = isSold(v);
@@ -997,7 +969,6 @@ function itemSheet(id, opts = {}) {
           <select name="category">${state.categories.map(c => `<option value="${c.id}" ${c.id === v.categoryId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
           <option value="" ${!v.categoryId ? 'selected' : ''}>Sans catégorie</option></select></label>
       </div>
-      <div class="field-group"><div class="field"><span>Plateforme</span>${pillGroup('platform', 'platform', v.platformId)}</div></div>
       <div class="field-group">
         <label class="field"><span>Session</span>${sessionSelect('session', v.sessionId)}</label>
       </div>
@@ -1027,7 +998,6 @@ function itemSheet(id, opts = {}) {
       if (rawPrice === '') return toast('Indiquez le prix de vente');
       const price = round(parseNum(rawPrice));
       if (mode === 'sold' && price <= 0) return toast('Indiquez un prix de vente supérieur à 0');
-      const platformId = (f.querySelector('input[name=platform]:checked') || {}).value || null;
       const sessionId = f.session.value || null;
       const notes = f.notes.value.trim();
       const categoryId = f.category.value || null;
@@ -1035,7 +1005,6 @@ function itemSheet(id, opts = {}) {
       if (it) {
         Object.assign(it, {
           title,
-          platformId,
           categoryId,
           sessionId,
           status: mode,
@@ -1050,7 +1019,6 @@ function itemSheet(id, opts = {}) {
           createdAt: Date.now(),
           title,
           details: '',
-          platformId,
           categoryId,
           sessionId,
           status: mode,
@@ -1068,7 +1036,7 @@ function itemSheet(id, opts = {}) {
         save(); render();
         toast((mode === 'sold' ? 'Vente ajoutée' : 'Article en cours') + (sessionId ? ' · ' + sessionName(sessionId) : ''));
         if (next) {
-          itemSheet(null, { sessionQuick: !!opts.sessionQuick, prefill: { platformId, categoryId, sessionId, status: mode } });
+          itemSheet(null, { sessionQuick: !!opts.sessionQuick, prefill: { categoryId, sessionId, status: mode } });
         } else {
           closeSheet();
         }
@@ -1091,7 +1059,6 @@ function itemDetail(id) {
     <div class="sheet-head"><button data-action="close-sheet">Fermer</button><h2>Article</h2><button data-action="edit-item" data-id="${id}" class="strong">Modifier</button></div>
     <section class="card">
       <div class="detail-head">
-        <span class="pf" style="--pf:${colorOf('platform', it.platformId)}">${esc(nameOf('platform', it.platformId))}</span>
         ${statusBadge}
       </div>
       <h3 class="detail-title">${esc(it.title)}</h3>
@@ -1121,7 +1088,7 @@ function sellSheet(id) {
   openSheet(`
     <form id="f-sell" autocomplete="off">
       <div class="sheet-head"><button type="button" data-action="close-sheet">Annuler</button><h2>Article vendu</h2><button type="submit" class="strong">Valider</button></div>
-      <p class="confirm-text"><b style="color:var(--text)">${esc(it.title)}</b> · ${esc(nameOf('platform', it.platformId))}</p>
+      <p class="confirm-text"><b style="color:var(--text)">${esc(it.title)}</b></p>
       <div class="field-group">
         <label class="field"><span>Prix de vente</span><div class="suffix"><input name="salePrice" inputmode="decimal" value="${esc(numInput(effectivePrice(it)))}"><em>${esc(currencySymbol())}</em></div></label>
       </div>
@@ -1345,305 +1312,18 @@ function buildPdf(id) {
   };
   const rightCols = from => d => { if (d.column.index >= from) d.cell.styles.halign = 'right'; };
 
-  const half = (W - 2 * M - 8) / 2;
-  const recap = (title, kind, x) => {
-    doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
-    doc.text(title, x, y);
-    const rows = groupBy(st.items, kind).map(([k, e]) => [pdfText(nameOf(kind, k)), String(e.count), m(e.amount)]);
-    doc.autoTable(Object.assign({}, tableStyles, {
-      startY: y + 3, margin: { left: x, right: W - x - half }, tableWidth: half,
-      head: [[kind === 'platform' ? 'Plateforme' : 'Catégorie', 'Art.', 'Montant']],
-      body: rows.length ? rows : [['Aucune vente', '', '']],
-      didParseCell: rightCols(1),
-    }));
-    return doc.lastAutoTable.finalY;
-  };
-  const y1 = recap('Par plateforme', 'platform', M);
-  const y2 = recap('Par catégorie', 'category', M + half + 8);
-  y = Math.max(y1, y2) + 10;
+  doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+  doc.text('Par catégorie', M, y);
+  const catRows = groupBy(st.items, 'category').map(([k, e]) => [pdfText(nameOf('category', k)), String(e.count), m(e.amount)]);
+  doc.autoTable(Object.assign({}, tableStyles, {
+    startY: y + 3,
+    head: [['Catégorie', 'Art.', 'Montant']],
+    body: catRows.length ? catRows : [['Aucune vente', '', '']],
+    didParseCell: rightCols(1),
+  }));
+  y = doc.lastAutoTable.finalY + 10;
 
   if (y > 255) { doc.addPage(); y = 20; }
   doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
   doc.text('Détail des ventes', M, y);
-  const list = [...st.items].sort((a, b) => a.createdAt - b.createdAt);
-  doc.autoTable(Object.assign({}, tableStyles, {
-    startY: y + 3,
-    head: [['Article', 'Plateforme', 'Catégorie', 'Prix']],
-    body: list.length ? list.map(it => [
-      pdfText(it.title),
-      pdfText(nameOf('platform', it.platformId)),
-      pdfText(nameOf('category', it.categoryId)),
-      m(effectivePrice(it)),
-    ]) : [['Aucune vente', '', '', '']],
-    foot: [[`Total (${st.count})`, '', '', m(st.gross)]],
-    columnStyles: { 1: { cellWidth: 32 }, 2: { cellWidth: 38 }, 3: { cellWidth: 28 } },
-    didParseCell: rightCols(3),
-  }));
-  y = doc.lastAutoTable.finalY + 10;
-
-  if (y > 248) { doc.addPage(); y = 20; }
-  const bx = W - M - 96;
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
-  const line = (label, val, yy) => { doc.setTextColor(...MUTED); doc.text(pdfText(label), bx, yy); doc.setTextColor(...INK); doc.text(val, W - M, yy, { align: 'right' }); };
-  line('Total des ventes', m(st.gross), y + 5);
-  line(st.feeLabel, '- ' + m(st.fees), y + 11);
-  line('Net de la session', m(st.net), y + 17);
-  const ly = y + 23;
-  line(`Part association (${pctFmt(st.pct)} ${st.base === 'net' ? 'du net' : 'des ventes'})`, m(st.asso), ly);
-  doc.setDrawColor(...LINE); doc.setLineWidth(0.3); doc.line(bx, ly + 3, W - M, ly + 3);
-  doc.setFillColor(...ACC); doc.roundedRect(bx - 3, ly + 5, 99, 11, 2, 2, 'F');
-  doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5);
-  doc.text('Montant à reverser', bx, ly + 12.2); doc.text(m(st.asso), W - M - 2, ly + 12.2, { align: 'right' });
-  if (s.paid) {
-    doc.setTextColor(...MUTED); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    doc.text(pdfText('Reversé le ' + longDate(s.paid)), W - M, ly + 21, { align: 'right' });
-  }
-  if (s.notes) {
-    doc.setTextColor(...MUTED); doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5);
-    doc.text('Note', M, y + 5);
-    doc.setFont('helvetica', 'normal'); doc.setTextColor(...INK);
-    doc.text(doc.splitTextToSize(pdfText(s.notes), bx - M - 10), M, y + 11);
-  }
-
-  const pages = doc.getNumberOfPages();
-  for (let i = 1; i <= pages; i++) {
-    doc.setPage(i);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...MUTED);
-    doc.text(pdfText(`${s.name} · ${fmtRange(s.start, s.end)}`), M, 289);
-    doc.text(`Page ${i} / ${pages}`, W - M, 289, { align: 'right' });
-  }
-  const filename = `Bilan_${slug(s.name)}_${s.start}${s.end && s.end !== s.start ? '_' + s.end : ''}.pdf`;
-  return { blob: doc.output('blob'), filename };
-}
-
-function buildCsv(id) {
-  const s = getSession(id);
-  const st = sessionStats(s);
-  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const n = v => String(v).replace('.', ',');
-  const rows = [
-    [q('Session'), q(s.name)],
-    [q('Période'), q(fmtRange(s.start, s.end))],
-    [q('Association'), q(state.settings.assoName)],
-    [],
-    ['Article', 'Plateforme', 'Catégorie', 'Note', 'Prix de vente'].map(q),
-    ...[...st.items].sort((a, b) => a.createdAt - b.createdAt).map(it => [
-      q(it.title),
-      q(nameOf('platform', it.platformId)),
-      q(nameOf('category', it.categoryId)),
-      q(it.notes || ''),
-      n(effectivePrice(it)),
-    ]),
-    [],
-    ['', q('Total des ventes'), '', '', n(st.gross)],
-    ['', q(st.feeLabel), '', '', n(-st.fees)],
-    ['', q('Net de la session'), '', '', n(st.net)],
-    ['', q(`Part association (${n(st.pct)} % ${st.base === 'net' ? 'du net' : 'des ventes'})`), '', '', n(st.asso)],
-  ];
-  const csv = '\ufeff' + rows.map(r => r.join(';')).join('\r\n');
-  return { blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }), filename: `Ventes_${slug(s.name)}_${s.start}.csv` };
-}
-
-/* ---------- Fichiers : partage / téléchargement ---------- */
-const IN_ARTIFACT = !!(window.claude && typeof window.claude.use === 'function');
-let downloadsCap;
-function getDownloads() {
-  if (!IN_ARTIFACT) return Promise.resolve(null);
-  if (!downloadsCap) downloadsCap = window.claude.use('downloads').catch(() => null);
-  return downloadsCap;
-}
-if (IN_ARTIFACT) getDownloads();
-
-async function downloadBlob(blob, filename) {
-  const cap = await getDownloads();
-  if (cap) {
-    try { await cap.save({ filename, data: blob }); toast('Fichier enregistré'); }
-    catch (e) { if (!e || e.code !== 'declined') toast('Téléchargement impossible ici'); }
-    return;
-  }
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = filename; a.rel = 'noopener';
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-async function shareOrDownload(blob, filename, title) {
-  if (!IN_ARTIFACT && navigator.canShare && window.File) {
-    const file = new File([blob], filename, { type: blob.type });
-    if (navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title }); return; }
-      catch (e) { if (e.name === 'AbortError') return; }
-    }
-  }
-  downloadBlob(blob, filename);
-}
-
-/* =========================================================
-   Actions (délégation d'événements)
-   ========================================================= */
-const actions = {
-  'new-item': () => itemSheet(),
-  'open-item': el => itemDetail(el.dataset.id),
-  'edit-item': el => itemSheet(el.dataset.id),
-  'sell': el => sellSheet(el.dataset.id),
-  'unsell': el => {
-    const it = getItem(el.dataset.id);
-    Object.assign(it, { status: 'listed', soldAt: null, salePrice: '' });
-    save(); render(); itemDetail(it.id); toast('Vente annulée · remis en cours');
-  },
-  'session-items': el => { ui.session = el.dataset.id; ui.filter = 'sold'; ui.search = ''; location.hash = ''; },
-  'session-add-item': el => {
-    itemSheet(null, { sessionQuick: true, prefill: { sessionId: el.dataset.id } });
-  },
-  'withdraw': el => { const it = getItem(el.dataset.id); it.status = 'withdrawn'; save(); render(); toast('Article retiré de la vente'); },
-  'relist': el => { const it = getItem(el.dataset.id); it.status = 'listed'; save(); render(); toast('Article remis en cours'); },
-  'duplicate-item': el => {
-    const it = getItem(el.dataset.id);
-    itemSheet(null, { prefill: { title: it.title, details: it.details, platformId: it.platformId, categoryId: it.categoryId, sessionId: it.sessionId, listPrice: it.listPrice, notes: it.notes } });
-  },
-  'delete-item': async el => {
-    const it = getItem(el.dataset.id);
-    const ok = await confirmSheet({ title: 'Supprimer l\'article ?', text: `« ${esc(it.title)} » sera définitivement supprimé${isSold(it) ? ' et retiré des bilans' : ''}.`, ok: 'Supprimer', danger: true });
-    if (ok) { state.items = state.items.filter(x => x.id !== it.id); save(); render(); toast('Article supprimé'); }
-  },
-  'filter': el => { ui.filter = el.dataset.val; if (route().name !== 'items') location.hash = ''; render(); },
-  'new-session': () => sessionSheet(),
-  'edit-session': el => sessionSheet(el.dataset.id),
-  'session-menu': el => sessionMenu(el.dataset.id),
-  'close-sheet': () => closeSheet(),
-  'report': el => reportSheet(el.dataset.id),
-  'toggle-paid': el => {
-    const s = getSession(el.dataset.id);
-    s.paid = s.paid ? null : todayISO();
-    save(); render(); toast(s.paid ? 'Session marquée comme reversée' : 'Reversement annulé');
-  },
-  'delete-session': async el => {
-    const s = getSession(el.dataset.id);
-    const ok = await confirmSheet({ title: 'Supprimer la session ?', text: `« ${esc(s.name)} » sera supprimée. Ses articles restent dans l'onglet Articles, en « Sans session ».`, ok: 'Supprimer', danger: true });
-    if (!ok) return;
-    state.sessions = state.sessions.filter(x => x.id !== s.id);
-    state.items.forEach(i => { if (i.sessionId === s.id) i.sessionId = null; });
-    if (ui.session === s.id) ui.session = 'all';
-    save(); location.hash = '#sessions'; toast('Session supprimée');
-  },
-  'pdf-share': el => {
-    try { const { blob, filename } = buildPdf(el.dataset.id); shareOrDownload(blob, filename, 'Bilan des ventes'); }
-    catch (e) { console.error(e); toast('Impossible de générer le PDF'); }
-  },
-  'pdf-download': el => {
-    try { const { blob, filename } = buildPdf(el.dataset.id); downloadBlob(blob, filename); }
-    catch (e) { console.error(e); toast('Impossible de générer le PDF'); }
-  },
-  'export-csv': el => { const { blob, filename } = buildCsv(el.dataset.id); shareOrDownload(blob, filename, 'Ventes'); },
-  'ui': el => { const v = el.dataset.val; ui[el.dataset.key] = v === 'true' ? true : v === 'false' ? false : v; render(); },
-  'col-tip': el => {
-    const tip = document.getElementById('tooltip');
-    if (tip && tip.dataset.idx === el.dataset.idx) hideTooltip(); else showColumnTip(+el.dataset.idx, el);
-  },
-  'add-entity': el => {
-    const kind = el.dataset.kind;
-    const e = { id: (kind === 'platform' ? 'p' : 'c') + uid(), name: kind === 'platform' ? 'Nouvelle plateforme' : 'Nouvelle catégorie', slot: freeSlot(kind) };
-    listOf(kind).push(e); save(); render();
-    const input = document.querySelector(`[data-entity][data-id="${e.id}"]`);
-    if (input) { input.focus(); input.select(); }
-  },
-  'delete-entity': async el => {
-    const kind = el.dataset.kind;
-    const e = getEntity(kind, el.dataset.id);
-    const field = kind === 'platform' ? 'platformId' : 'categoryId';
-    const n = state.items.filter(i => i[field] === e.id).length;
-    const ok = await confirmSheet({ title: `Supprimer « ${esc(e.name)} » ?`, text: n ? `${plural(n, 'article')} ${n > 1 ? 'passeront' : 'passera'} en « ${kind === 'platform' ? 'Plateforme non précisée' : 'Sans catégorie'} ».` : 'Aucun article n\'est concerné.', ok: 'Supprimer', danger: true });
-    if (!ok) return;
-    if (kind === 'platform') state.platforms = state.platforms.filter(x => x.id !== e.id);
-    else state.categories = state.categories.filter(x => x.id !== e.id);
-    state.items.forEach(i => { if (i[field] === e.id) i[field] = null; });
-    save(); render();
-  },
-  'export-backup': () => {
-    const blob = new Blob([JSON.stringify(Object.assign({ app: 'ventes-asso', exportedAt: new Date().toISOString() }, state), null, 2)], { type: 'application/json' });
-    shareOrDownload(blob, `ventes-asso-sauvegarde-${todayISO()}.json`, 'Sauvegarde Ventes Asso');
-  },
-  'import-backup': () => document.getElementById('import-file').click(),
-  'reset-all': async () => {
-    const ok = await confirmSheet({ title: 'Tout effacer ?', text: 'Tous les articles, sessions, catégories et plateformes seront supprimés de cet appareil. Pensez à exporter une sauvegarde avant.', ok: 'Tout effacer', danger: true });
-    if (!ok) return;
-    state = defaultState(); save(); render(); toast('Données effacées');
-  },
-};
-
-const KEEP_SHEET = ['close-sheet', 'pdf-share', 'pdf-download', 'export-csv'];
-
-document.addEventListener('click', e => {
-  const el = e.target.closest('[data-action]');
-  if (el) {
-    const fn = actions[el.dataset.action];
-    if (fn) {
-      if (el.tagName !== 'A') e.preventDefault();
-      if (el.closest('.sheet') && !KEEP_SHEET.includes(el.dataset.action)) closeSheet(true);
-      fn(el);
-      return;
-    }
-  }
-  const link = e.target.closest('.sheet a[href^="#"]');
-  if (link) closeSheet(true);
-  if (!e.target.closest('.chart')) hideTooltip();
-});
-
-document.addEventListener('input', e => {
-  if (e.target.id === 'search') { ui.search = e.target.value; const l = document.getElementById('item-list'); if (l) l.innerHTML = itemListHtml(); }
-});
-
-document.addEventListener('change', e => {
-  const t = e.target;
-  if (t.id === 'session-filter') { ui.session = t.value; render(); return; }
-  if (t.dataset.setting) {
-    const k = t.dataset.setting;
-    let v = t.value.trim();
-    if (k === 'defaultPercent') { v = Math.min(100, Math.max(0, parseNum(v))); t.value = numInput(v); }
-    state.settings[k] = v; save();
-    if (k === 'currency') render();
-    toast('Réglage enregistré');
-  } else if (t.dataset.entity) {
-    const ent = getEntity(t.dataset.entity, t.dataset.id);
-    const name = t.value.trim();
-    if (ent && name) { ent.name = name; save(); } else if (ent) t.value = ent.name;
-  } else if (t.id === 'import-file' && t.files[0]) {
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const data = JSON.parse(reader.result);
-        if (!Array.isArray(data.items) || !Array.isArray(data.sessions)) throw new Error('format');
-        const ok = await confirmSheet({ title: 'Restaurer la sauvegarde ?', text: `${plural(data.items.length, 'article')} et ${plural(data.sessions.length, 'session')} remplaceront les données actuelles.`, ok: 'Restaurer' });
-        if (ok) { state = normalize(data); save(); render(); toast('Sauvegarde restaurée'); }
-      } catch (err) { toast('Fichier de sauvegarde invalide'); }
-      t.value = '';
-    };
-    reader.readAsText(t.files[0]);
-  }
-});
-
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
-
-/* ---------- Toast ---------- */
-let toastTimer;
-function toast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg; el.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
-}
-
-/* ---------- Démarrage ---------- */
-window.addEventListener('hashchange', () => { closeSheet(true); render(); window.scrollTo(0, 0); });
-let resizeTimer;
-window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (route().name === 'stats') drawStatsChart(); }, 150); });
-
-try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); } catch (e) { /* */ }
-try {
-  if (!IN_ARTIFACT && 'serviceWorker' in navigator && location.protocol !== 'file:') {
-    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => { }));
-  }
-} catch (e) { /* service worker indisponible */ }
-
-render();
+  const list = [...st.items].sort((a, b) => a.createdAt - b.createdAt
